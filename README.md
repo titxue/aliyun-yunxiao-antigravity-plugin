@@ -105,6 +105,20 @@ cd aliyun-yunxiao-antigravity-plugin
 
 ---
 
+## 左侧栏快捷入口
+
+使用支持全局 WebSocket 的运行环境（推荐 Node.js 22+）。如果已经通过 Powertools 开启了随机调试端口，启用云效插件后等几秒，左侧「插件」下方就会出现「云效 Codeup」。点击进入主区域工作台，后退可返回原对话。
+
+单独使用时，完全退出 Antigravity，在仓库根目录运行以下命令。每次需要快捷入口时用这个方式启动。
+
+```sh
+node scripts/start-antigravity.mjs
+```
+
+启动脚本使用 `--remote-debugging-address=127.0.0.1 --remote-debugging-port=0`，可通过 `ANTIGRAVITY_EXE` 指定可执行文件。调试端口允许本机进程控制应用窗口。云效 Sidecar 从 Antigravity 的 `DevToolsActivePort` 读取端口，每隔约 4 秒检查窗口并补回入口。自定义配置目录可设置 `ANTIGRAVITY_CDP_PORT_FILE` 指向该文件。
+
+设置环境变量 `YUNXIAO_SIDEBAR=0` 并重启可关闭注入。此功能依赖宿主 DOM 和路由，升级后若入口失效，仍可通过右侧辅助栏打开工作台。
+
 ## 配置个人访问令牌（PAT）
 
 打开 **「云效 Codeup」** 工作台 → 切换到 **「配置」** 标签页 → 点击 **「前往云效生成 ↗」**，创建令牌后粘贴并点击 **「验证并保存」**。

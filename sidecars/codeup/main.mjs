@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
+import { startSidebar } from './sidebar.mjs';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
@@ -295,6 +296,7 @@ app.api('/api/yunxiao_app_create_daily_report', async (data = {}) => {
 // Auto-restart backend when installed JS files are updated on disk (paired with restart_policy: "always")
 const watchedBackendFiles = [
   __filename,
+  path.join(__dirname, 'sidebar.mjs'),
   path.join(pluginRoot, 'sidecars', 'workbench', 'yunxiao-client.mjs'),
 ];
 const initialBackendMtimes = new Map(
@@ -324,6 +326,7 @@ setInterval(() => {
   }
 }, 2500).unref();
 
+startSidebar();
 app.run().catch((err) => {
   console.error('[aliyun-yunxiao-sidecar] Fatal error:', err);
   process.exit(1);
