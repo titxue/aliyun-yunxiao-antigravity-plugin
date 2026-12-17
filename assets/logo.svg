@@ -1,20 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Aliyun Yunxiao Codeup Plugin">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="128" height="128" role="img" aria-label="阿里云效（Yunxiao）">
   <defs>
-    <linearGradient id="yx-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="yx-back" x1="50%" y1="100%" x2="50%" y2="0%">
+      <stop offset="0%" stop-color="#3B9BFF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#69B8FF" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="yx-front" x1="50%" y1="0%" x2="50%" y2="100%">
       <stop offset="0%" stop-color="#1677FF"/>
-      <stop offset="100%" stop-color="#00B4D8"/>
+      <stop offset="100%" stop-color="#3B9BFF" stop-opacity="0.78"/>
     </linearGradient>
   </defs>
-  <!-- 10% outer safe margin -->
-  <rect x="13" y="13" width="102" height="102" rx="24" fill="url(#yx-grad)"/>
-  <!-- Merge / Branch flow mark -->
-  <g fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M44 38 v52"/>
-    <path d="M84 44 c0 16 -12 22 -40 24"/>
-    <circle cx="44" cy="36" r="7" fill="#FFFFFF" stroke="none"/>
-    <circle cx="44" cy="92" r="7" fill="#FFFFFF" stroke="none"/>
-    <circle cx="84" cy="40" r="7" fill="#FFFFFF" stroke="none"/>
-    <path d="M74 78 l10 10 l10 -10"/>
-    <path d="M84 64 v22"/>
+  <g transform="translate(24 24)" fill-rule="nonzero">
+    <!-- Secondary crossing ribbon -->
+    <path d="M192 191.774L124.379 101.873L173.376 34.786L139.455 8.584L70.06 102.324L130.808 182.964C135.021 188.612 141.45 191.774 148.545 191.774H192Z" fill="url(#yx-back)"/>
+    <!-- Signature top-right dot -->
+    <ellipse cx="156.527" cy="21.685" rx="21.284" ry="21.685" fill="#1677FF"/>
+    <!-- Primary ribbon -->
+    <path d="M124.379 101.873L61.413 18.296C57.201 12.649 50.771 9.487 43.677 9.487H0L69.838 102.325L3.77 192H46.782C53.876 192 60.306 188.612 64.518 182.965L124.379 101.873Z" fill="url(#yx-front)"/>
   </g>
 </svg>
