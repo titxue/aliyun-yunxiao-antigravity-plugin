@@ -1,6 +1,7 @@
 {
   "name": "aliyun-yunxiao-antigravity-plugin",
   "version": "0.2.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Deep Alibaba Cloud Yunxiao (Codeup) integration plugin with MCP App interactive workbench for Antigravity",

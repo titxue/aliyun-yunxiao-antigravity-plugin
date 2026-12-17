@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="64" height="64" alt="阿里云效 Antigravity 插件 Logo" />
   <h1>阿里云效（Yunxiao）深度集成插件 for Antigravity</h1>
   <p><strong>Codeup 代码管理 · Projex 需求/任务协作 · 本人日报一键补写 · AI 智能 Review &amp; 开发</strong></p>
-  <p>v0.2.0 | Node.js &ge; 20 | Windows / macOS / Linux | 零依赖构建产物，克隆即装</p>
+  <p>v0.2.0 | MIT License | Node.js &ge; 20 | Windows / macOS / Linux | 零依赖构建产物，克隆即装</p>
   <p>
     <a href="#-ai-agent-一键安装推荐">AI Agent 一键安装</a> ·
     <a href="#核心特性">核心特性</a> ·
@@ -38,7 +38,7 @@
    - 右侧工作台：[云效 Codeup](sidecar://aliyun-yunxiao/codeup/)
 ```
 
-> **提示**：由于仓库为私有仓库，执行前请确保本机已配置 GitHub 访问权限（`gh auth login`、SSH Key 或 Git Credential Manager）。安装完成后，首次加载若右侧插件菜单未出现，重启一次 Antigravity 即可。
+> **提示**：安装完成后，首次加载若右侧插件菜单未立即出现，重启一次 Antigravity 即可。
 
 ---
 
@@ -155,3 +155,9 @@ npm run verify   # 运行 13 项清单校验、单测、对比度校验与 MCP A
    - Windows (PowerShell): `Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\config\plugins\aliyun-yunxiao"`
    - macOS / Linux: `rm -rf ~/.gemini/config/plugins/aliyun-yunxiao`
 2. 如需同时清除本机保存的云效令牌，删除 `~/.yunxiao-plugin.env` 即可。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源。
