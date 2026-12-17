@@ -1,0 +1,1618 @@
+/**
+ * Alibaba Cloud Yunxiao OpenAPI v1 client & local env credential manager.
+ * Uses Node.js >= 20 built-in fetch (zero external HTTP dependencies).
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { loadPluginConfig, parseEnvFile } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
+
+export const DEFAULT_API_BASE = 'https://openapi-rdc.aliyuncs.com';
+export const DEFAULT_TOOLSETS = 'code-management,organization-management,project-management';
+export const PAT_CONSOLE_URL = 'https://account-devops.aliyun.com/settings/personalAccessToken';
+
+export function getEnvFilePath() {
+  return path.join(os.homedir(), '.yunxiao-plugin.env');
+}
+
+export function maskToken(token) {
+  if (!token || typeof token !== 'string') return '';
+  const trimmed = token.trim();
+  if (trimmed.length <= 8) return '****';
+  return `${trimmed.slice(0, 6)}****${trimmed.slice(-4)}`;
+}
+
+export function isPlaceholderToken(token) {
+  if (!token || typeof token !== 'string') return true;
+  const t = token.trim();
+  return !t || t === 'your_yunxiao_personal_access_token_here' || t.startsWith('<');
+}
+
+/**
+ * Load effective plugin config and sanitize token before exposing to UI.
+ */
+export function getSafeConfigStatus(pluginRoot = '') {
+  const cfg = loadPluginConfig(pluginRoot);
+  const rawToken = (cfg.YUNXIAO_ACCESS_TOKEN || '').trim();
+  const configured = !isPlaceholderToken(rawToken);
+  return {
+    configured,
+    tokenMasked: configured ? maskToken(rawToken) : '',
+    apiBase: (cfg.YUNXIAO_API_BASE || DEFAULT_API_BASE).replace(/\/+$/, ''),
+    defaultOrgId: (cfg.YUNXIAO_ORG_ID || '').trim(),
+    toolsets: (cfg.DEVOPS_TOOLSETS || DEFAULT_TOOLSETS).trim(),
+    codeupHosts: (cfg.CODEUP_HOSTS || '').trim(),
+    envFilePath: getEnvFilePath(),
+    patConsoleUrl: PAT_CONSOLE_URL,
+  };
+}
+
+/**
+ * Save plugin configuration into ~/.yunxiao-plugin.env atomically with restricted permissions.
+ * Preserves existing token if `token` is omitted/empty and `clearToken` is false.
+ */
+export function saveEnvConfig(patch = {}) {
+  const envFile = getEnvFilePath();
+  const existing = parseEnvFile(envFile);
+  const next = { ...existing };
+
+  if (patch.clearToken) {
+    delete next.YUNXIAO_ACCESS_TOKEN;
+  } else if (typeof patch.token === 'string' && patch.token.trim() !== '') {
+    next.YUNXIAO_ACCESS_TOKEN = patch.token.trim();
+  }
+
+  if (typeof patch.apiBase === 'string') {
+    const cleaned = patch.apiBase.trim().replace(/\/+$/, '');
+    if (cleaned && cleaned !== DEFAULT_API_BASE) {
+      next.YUNXIAO_API_BASE = cleaned;
+    } else {
+      delete next.YUNXIAO_API_BASE;
+    }
+  }
+
+  if (typeof patch.defaultOrgId === 'string') {
+    const cleaned = patch.defaultOrgId.trim();
+    if (cleaned) next.YUNXIAO_ORG_ID = cleaned;
+    else delete next.YUNXIAO_ORG_ID;
+  }
+
+  if (typeof patch.toolsets === 'string') {
+    const cleaned = patch.toolsets.trim();
+    if (cleaned) next.DEVOPS_TOOLSETS = cleaned;
+    else delete next.DEVOPS_TOOLSETS;
+  }
+
+  if (typeof patch.codeupHosts === 'string') {
+    const cleaned = patch.codeupHosts.trim();
+    if (cleaned) next.CODEUP_HOSTS = cleaned;
+    else delete next.CODEUP_HOSTS;
+  }
+
+  const lines = [
+    '# Alibaba Cloud Yunxiao Antigravity Plugin Configuration',
+    '# Managed by aliyun-yunxiao Workbench (do NOT commit this file to Git)',
+  ];
+  const orderedKeys = [
+    'YUNXIAO_ACCESS_TOKEN',
+    'YUNXIAO_API_BASE',
+    'YUNXIAO_ORG_ID',
+    'DEVOPS_TOOLSETS',
+    'CODEUP_HOSTS',
+  ];
+  const seen = new Set();
+  for (const key of orderedKeys) {
+    if (next[key]) {
+      lines.push(`${key}=${next[key]}`);
+      seen.add(key);
+    }
+  }
+  for (const [key, val] of Object.entries(next)) {
+    if (!seen.has(key) && val !== undefined && val !== '') {
+      lines.push(`${key}=${val}`);
+    }
+  }
+
+  const tmpPath = `${envFile}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, envFile);
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(envFile, 0o600);
+    } catch {
+      // Ignore chmod errors on restricted filesystems.
+    }
+  }
+
+  return envFile;
+}
+
+function unwrapArray(data) {
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.result)) return data.result;
+  if (data && Array.isArray(data.items)) return data.items;
+  if (data && Array.isArray(data.data)) return data.data;
+  return [];
+}
+
+function normalizeUser(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const u = raw.result || raw.data || raw;
+  return {
+    id: String(u.id || u.userId || u.uid || ''),
+    name: String(u.name || u.nickName || u.displayName || u.username || ''),
+    username: String(u.username || u.account || u.email || ''),
+    email: String(u.email || ''),
+    avatarUrl: String(u.avatarUrl || u.avatar || ''),
+  };
+}
+
+function normalizeOrganization(raw) {
+  return {
+    id: String(raw.id || raw.organizationId || ''),
+    name: String(raw.name || raw.organizationName || raw.id || ''),
+    description: String(raw.description || ''),
+  };
+}
+
+function normalizeRepository(raw) {
+  const pathWithNs = String(raw.pathWithNamespace || raw.path_with_namespace || raw.fullPath || raw.name || '');
+  return {
+    id: String(raw.id || raw.repositoryId || ''),
+    name: String(raw.name || ''),
+    pathWithNamespace: pathWithNs,
+    description: String(raw.description || ''),
+    defaultBranch: String(raw.defaultBranch || raw.default_branch || 'master'),
+    visibility: String(raw.visibility || raw.visibilityLevel || 'private'),
+    webUrl: String(raw.webUrl || raw.web_url || ''),
+    sshUrl: String(raw.sshUrlToRepo || raw.ssh_url_to_repo || ''),
+    httpUrl: String(raw.httpUrlToRepo || raw.http_url_to_repo || ''),
+    updatedAt: String(raw.updatedAt || raw.lastActivityAt || raw.updated_at || ''),
+    archived: Boolean(raw.archived),
+    creatorId: String(raw.creatorUid || raw.creatorId || raw.creator_id || raw.creator?.userId || raw.creator?.id || ''),
+    starred: Boolean(raw.starred ?? raw.star),
+  };
+}
+
+function normalizeChangeRequest(raw, orgId = '') {
+  const authorObj = raw.author && typeof raw.author === 'object' ? raw.author : {};
+  const projectId = String(raw.projectId || raw.targetProjectId || raw.repositoryId || '');
+  const localId = String(raw.localId || raw.local_id || raw.iid || '');
+  const rawState = String(raw.status || raw.state || 'OPENED').toUpperCase();
+  let state = 'opened';
+  if (rawState.includes('MERGE')) state = 'merged';
+  else if (rawState.includes('CLOSE')) state = 'closed';
+
+  const reviewers = Array.isArray(raw.reviewers)
+    ? raw.reviewers.map((r) => ({
+        name: String(r.name || r.username || ''),
+        hasReviewed: Boolean(r.hasReviewed || r.reviewOpinionStatus === 'PASS'),
+        status: String(r.reviewOpinionStatus || r.status || ''),
+      }))
+    : [];
+
+  const relatedWorkItems = Array.isArray(raw.relatedWorkItems)
+    ? raw.relatedWorkItems
+        .map((w) => ({
+          id: String(w?.identifier || w?.id || ''),
+          subject: String(w?.subject || w?.title || ''),
+          projectId: String(w?.projectId || ''),
+          category: String(w?.category || ''),
+        }))
+        .filter((w) => w.id)
+    : [];
+
+  const rawDesc = raw.description ?? '';
+  const description =
+    typeof rawDesc === 'object' ||
+    (typeof rawDesc === 'string' && rawDesc.trim().startsWith('{'))
+      ? stripRichTextToPlain(rawDesc)
+      : String(rawDesc);
+
+  return {
+    id: String(raw.id || localId),
+    localId,
+    projectId,
+    organizationId: String(raw.organizationId || orgId),
+    repoName: String(
+      raw.targetProjectPathWithNamespace ||
+        raw.projectName ||
+        raw.repositoryName ||
+        raw.targetProjectName ||
+        raw.pathWithNamespace ||
+        (projectId ? `Repo #${projectId}` : '')
+    ),
+    title: String(raw.title || '(无标题)'),
+    description,
+    state,
+    rawState,
+    sourceBranch: String(raw.sourceBranch || raw.source_branch || ''),
+    targetBranch: String(raw.targetBranch || raw.target_branch || ''),
+    authorId: String(authorObj.userId || authorObj.id || raw.authorId || ''),
+    authorName: String(authorObj.name || authorObj.username || raw.authorName || ''),
+    createdAt: String(raw.createdAt || raw.createTime || raw.created_at || ''),
+    updatedAt: String(raw.updatedAt || raw.updateTime || raw.updated_at || ''),
+    webUrl: String(raw.detailUrl || raw.webUrl || raw.web_url || ''),
+    commentCount: Number(raw.commentCount ?? raw.totalCommentCount ?? 0),
+    hasConflict: Boolean(raw.hasConflict || raw.mergeStatus === 'CANNOT_BE_MERGED'),
+    sourceCommitId: String(raw.sourceCommitId || raw.headCommitId || ''),
+    targetCommitId: String(raw.targetCommitId || raw.baseCommitId || ''),
+    reviewers,
+    relatedWorkItems,
+  };
+}
+
+function countDiffStats(diffText) {
+  let additions = 0;
+  let deletions = 0;
+  if (!diffText || typeof diffText !== 'string') return { additions, deletions };
+  for (const line of diffText.split(/\r?\n/)) {
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
+    if (line.startsWith('+')) additions += 1;
+    else if (line.startsWith('-')) deletions += 1;
+  }
+  return { additions, deletions };
+}
+
+function normalizeDiffFile(raw) {
+  const diffText = String(raw.diff || raw.content || '');
+  const computed = countDiffStats(diffText);
+  const newPath = String(raw.newPath || raw.new_path || raw.path || raw.oldPath || raw.old_path || '');
+  const oldPath = String(raw.oldPath || raw.old_path || newPath);
+  const newFile = Boolean(raw.newFile ?? raw.new_file ?? raw.changeType === 'ADD');
+  const deletedFile = Boolean(raw.deletedFile ?? raw.deleted_file ?? raw.changeType === 'DELETE');
+  const renamedFile = Boolean(raw.renamedFile ?? raw.renamed_file ?? (oldPath && newPath && oldPath !== newPath));
+  const isBinary = Boolean(raw.isBinary ?? raw.binary ?? /^Binary files /m.test(diffText));
+
+  return {
+    oldPath,
+    newPath,
+    newFile,
+    deletedFile,
+    renamedFile,
+    isBinary,
+    additions: Number(raw.addLines ?? raw.additions ?? computed.additions),
+    deletions: Number(raw.delLines ?? raw.deletions ?? computed.deletions),
+    diff: diffText,
+  };
+}
+
+function normalizeCommit(raw) {
+  return {
+    id: String(raw.id || raw.commitId || ''),
+    shortId: String(raw.shortId || raw.id || raw.commitId || '').slice(0, 8),
+    title: String(raw.title || raw.message || '').split(/\r?\n/)[0],
+    authorName: String(raw.authorName || raw.committerName || raw.author?.name || ''),
+    committedDate: String(raw.committedDate || raw.authoredDate || raw.createdAt || ''),
+  };
+}
+
+function toIsoTimestamp(val) {
+  if (!val) return '';
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return new Date(val).toISOString();
+  }
+  return String(val);
+}
+
+function classifyWorkitemStatusTone(name = '', nameEn = '') {
+  const combined = `${name} ${nameEn}`.toLowerCase();
+  if (/完成|已关闭|已发布|已上线|已解决|done|closed|resolved|released/.test(combined)) return 'done';
+  if (/暂停|阻塞|挂起|拒绝|取消|pause|block|hold|reject|cancel/.test(combined)) return 'paused';
+  if (/待处理|待确认|未开始|待开发|to do|todo|pending|open/.test(combined)) return 'open';
+  if (/开发|测试|进行|评审|处理|验证|progress|develop|testing|review|doing/.test(combined)) return 'progress';
+  return 'open';
+}
+
+function decodeHtmlEntities(str) {
+  return str
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&rdquo;/gi, '”')
+    .replace(/&lsquo;/gi, '‘')
+    .replace(/&rsquo;/gi, '’')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = parseInt(num, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&amp;/gi, '&');
+}
+
+function extractTextFromJsonML(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (!Array.isArray(node)) return '';
+  const tag = typeof node[0] === 'string' ? node[0].toLowerCase() : '';
+  const startIdx = node.length > 1 && node[1] && typeof node[1] === 'object' && !Array.isArray(node[1]) ? 2 : 1;
+  const attrs = startIdx === 2 ? node[1] : {};
+  const inner = node
+    .slice(startIdx)
+    .map((child) => extractTextFromJsonML(child))
+    .join('');
+
+  if (tag === 'br') return '\n';
+  if (tag === 'a' && attrs.href) {
+    const label = inner.trim();
+    return label && label !== attrs.href ? `[${label}](${attrs.href})` : attrs.href;
+  }
+  if (tag === 'img' && attrs.src) {
+    return attrs.alt ? `[图片: ${attrs.alt}](${attrs.src})` : `[图片](${attrs.src})`;
+  }
+  if (tag === 'p' || tag === 'div' || tag === 'tr') {
+    const prefix = attrs.list ? '- ' : '';
+    return inner.trim() ? `${prefix}${inner.trim()}\n` : '\n';
+  }
+  if (tag === 'li') {
+    return inner.trim() ? `- ${inner.trim()}\n` : '';
+  }
+  if (/^h[1-6]$/.test(tag)) {
+    const level = Math.min(4, Number(tag[1]) || 2);
+    return inner.trim() ? `${'#'.repeat(level)} ${inner.trim()}\n` : '';
+  }
+  return inner;
+}
+
+export function stripRichTextToPlain(rawInput) {
+  if (rawInput === null || rawInput === undefined) return '';
+
+  // Step 1: Unwrap Yunxiao Projex JSON rich-text envelopes:
+  // e.g. {"htmlValue": "<article>...</article>", "jsonMLValue": ["root", {}, ...]}
+  let payload = rawInput;
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (typeof parsed.markdownValue === 'string' && parsed.markdownValue.trim()) {
+            return parsed.markdownValue.trim();
+          }
+          if (typeof parsed.mdValue === 'string' && parsed.mdValue.trim()) {
+            return parsed.mdValue.trim();
+          }
+          if (typeof parsed.htmlValue === 'string') {
+            payload = parsed.htmlValue;
+          } else if (typeof parsed.html === 'string') {
+            payload = parsed.html;
+          } else if (typeof parsed.value === 'string') {
+            payload = parsed.value;
+          } else if (typeof parsed.text === 'string') {
+            payload = parsed.text;
+          } else if (Array.isArray(parsed.jsonMLValue)) {
+            return extractTextFromJsonML(parsed.jsonMLValue).replace(/\n{3,}/g, '\n\n').trim();
+          }
+        }
+      } catch {
+        // Not valid JSON; treat as regular HTML/text
+      }
+    }
+  } else if (typeof payload === 'object') {
+    if (typeof payload.htmlValue === 'string') payload = payload.htmlValue;
+    else if (typeof payload.markdownValue === 'string') return payload.markdownValue.trim();
+    else if (Array.isArray(payload.jsonMLValue)) {
+      return extractTextFromJsonML(payload.jsonMLValue).replace(/\n{3,}/g, '\n\n').trim();
+    } else {
+      payload = String(payload);
+    }
+  }
+
+  if (typeof payload !== 'string' || !payload.trim()) return '';
+  // Remove HTML comments first (e.g. PR template <!-- ... --> hints)
+  payload = payload.replace(/<!--[\s\S]*?-->/g, '');
+  // If no actual HTML markup tags remain, return clean Markdown/plain text without stripping <T> generics
+  const hasRealHtmlTags =
+    /<\/?(?:article|section|div|p|span|br|ul|ol|li|a|img|h[1-6]|strong|b|em|i|u|s|del|code|pre|table|thead|tbody|tr|td|th|blockquote|hr|style|script|font)\b/i.test(
+      payload
+    );
+  if (!hasRealHtmlTags) {
+    return payload
+      .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  let text = payload
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    // Preserve code blocks
+    .replace(/<pre[^>]*>\s*<code[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_, code) => `\n\`\`\`\n${decodeHtmlEntities(code).trim()}\n\`\`\`\n`)
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => {
+      const inner = decodeHtmlEntities(code.replace(/<[^>]+>/g, '')).trim();
+      return inner ? `\`${inner}\`` : '';
+    })
+    // Preserve clickable links as Markdown
+    .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, labelHtml) => {
+      const url = decodeHtmlEntities(href).trim();
+      const label = decodeHtmlEntities(labelHtml.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+      if (!url || !/^https?:\/\//i.test(url)) return label;
+      return label && label !== url ? `[${label}](${url})` : url;
+    })
+    // Preserve image references
+    .replace(/<img\b[^>]*>/gi, (tag) => {
+      const srcMatch = tag.match(/\bsrc=["']([^"']+)["']/i);
+      const altMatch = tag.match(/\balt=["']([^"']+)["']/i);
+      const src = srcMatch ? decodeHtmlEntities(srcMatch[1]).trim() : '';
+      const alt = altMatch ? decodeHtmlEntities(altMatch[1]).trim() : '';
+      if (!src || !/^https?:\/\//i.test(src)) return alt ? `[图片: ${alt}]` : '';
+      return alt ? `[图片: ${alt}](${src})` : `[图片](${src})`;
+    })
+    // Headings
+    .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, inner) => {
+      const heading = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+      if (!heading) return '';
+      return `\n${'#'.repeat(Math.min(4, Number(lvl) || 2))} ${heading}\n`;
+    })
+    // Strong / bold
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _tag, inner) => {
+      const clean = inner.replace(/<[^>]+>/g, '').trim();
+      return clean ? `**${clean}**` : '';
+    })
+    // Table cells & rows
+    .replace(/<\/\s*(td|th)\s*>\s*<\s*(td|th)[^>]*>/gi, ' | ')
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\s*li[^>]*>/gi, '\n- ')
+    .replace(/<\/\s*(p|div|li|tr|ul|ol|blockquote|section|article|table)\s*>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+
+  text = decodeHtmlEntities(text)
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return text;
+}
+
+function normalizeProject(raw) {
+  const statusObj = raw.status && typeof raw.status === 'object' ? raw.status : null;
+  return {
+    id: String(raw.id || ''),
+    name: String(raw.name || ''),
+    customCode: String(raw.customCode || ''),
+    description: String(raw.description || ''),
+    status: String(statusObj?.displayName || statusObj?.name || raw.status || ''),
+    updatedAt: toIsoTimestamp(raw.gmtModified || raw.updatedAt),
+  };
+}
+
+function normalizeWorkitem(raw, fallbackCategory = 'Req') {
+  const statusObj = raw.status && typeof raw.status === 'object' ? raw.status : {};
+  const assignedObj = raw.assignedTo && typeof raw.assignedTo === 'object' ? raw.assignedTo : {};
+  const creatorObj = raw.creator && typeof raw.creator === 'object' ? raw.creator : {};
+  const typeObj = raw.workitemType && typeof raw.workitemType === 'object' ? raw.workitemType : {};
+  const spaceObj = raw.space && typeof raw.space === 'object' ? raw.space : {};
+  const sprintObj = raw.sprint && typeof raw.sprint === 'object' ? raw.sprint : {};
+
+  const statusName = String(statusObj.displayName || statusObj.name || raw.statusName || '未知');
+  const statusNameEn = String(statusObj.nameEn || '');
+  const category = String(raw.categoryId || fallbackCategory || 'Req');
+  const spaceId = String(spaceObj.id || raw.spaceId || '');
+  const id = String(raw.id || '');
+  const formatType = String(raw.formatType || '');
+  const rawDesc = raw.description ?? '';
+  const shouldParseRichText =
+    formatType.toUpperCase() === 'RICHTEXT' ||
+    typeof rawDesc === 'object' ||
+    (typeof rawDesc === 'string' &&
+      (rawDesc.trim().startsWith('{') || /<[a-z][\s\S]*>/i.test(rawDesc)));
+  const description = shouldParseRichText ? stripRichTextToPlain(rawDesc) : String(rawDesc);
+
+  const labels = Array.isArray(raw.labels)
+    ? raw.labels.map((l) => String(l?.name || l || '')).filter(Boolean)
+    : [];
+
+  const routeCat = category.toLowerCase() === 'task' ? 'task' : 'req';
+  const webUrl = spaceId && id ? `https://devops.aliyun.com/projex/project/${spaceId}/${routeCat}#${id}` : '';
+
+  const customFields = {};
+  let priorityId = '';
+  let priorityName = '';
+  let planStartDate = '';
+  let planEndDate = '';
+  let estimatedHours = '';
+  if (Array.isArray(raw.customFieldValues)) {
+    for (const cf of raw.customFieldValues) {
+      const fid = String(cf?.fieldId || '');
+      const fname = String(cf?.fieldName || '');
+      const firstVal = Array.isArray(cf?.values) && cf.values[0] ? cf.values[0] : null;
+      const ident = firstVal ? String(firstVal.identifier ?? firstVal.displayValue ?? '') : '';
+      const disp = firstVal ? String(firstVal.displayValue ?? firstVal.identifier ?? '') : '';
+      if (fid && ident) customFields[fid] = ident;
+      if (fid === 'priority' || fname === '优先级') {
+        priorityId = ident;
+        priorityName = disp;
+      } else if (fid === '79' || fname === '计划开始时间') {
+        planStartDate = ident ? ident.slice(0, 10) : '';
+      } else if (fid === '80' || fname === '计划完成时间') {
+        planEndDate = ident ? ident.slice(0, 10) : '';
+      } else if (fid === '101586' || fname === '预计工时') {
+        estimatedHours = ident;
+      }
+    }
+  }
+
+  return {
+    id,
+    serialNumber: String(raw.serialNumber || ''),
+    subject: String(raw.subject || '(无标题)'),
+    description,
+    formatType,
+    category,
+    workitemTypeId: String(typeObj.id || ''),
+    workitemTypeName: String(typeObj.name || (category === 'Task' ? '任务' : '需求')),
+    statusId: String(statusObj.id || ''),
+    statusName,
+    statusTone: classifyWorkitemStatusTone(statusName, statusNameEn),
+    assignedToId: String(assignedObj.id || assignedObj.userId || ''),
+    assignedToName: String(assignedObj.name || ''),
+    creatorId: String(creatorObj.id || creatorObj.userId || ''),
+    creatorName: String(creatorObj.name || ''),
+    sprintId: String(sprintObj.id || ''),
+    sprintName: String(sprintObj.name || ''),
+    priorityId,
+    priorityName,
+    planStartDate,
+    planEndDate,
+    estimatedHours,
+    customFields,
+    labels,
+    spaceId,
+    spaceName: String(spaceObj.name || ''),
+    parentId: String(raw.parentId || ''),
+    createdAt: toIsoTimestamp(raw.gmtCreate || raw.createdAt),
+    updatedAt: toIsoTimestamp(raw.gmtModified || raw.updatedAt),
+    webUrl,
+  };
+}
+
+function normalizeWorkitemComment(raw) {
+  const userObj = raw.user && typeof raw.user === 'object' ? raw.user : raw.creator || {};
+  const rawContent = raw.content ?? '';
+  const shouldParseRichText =
+    String(raw.formatType || '').toUpperCase() === 'RICHTEXT' ||
+    typeof rawContent === 'object' ||
+    (typeof rawContent === 'string' &&
+      (rawContent.trim().startsWith('{') || /<[a-z][\s\S]*>/i.test(rawContent)));
+  const content = shouldParseRichText ? stripRichTextToPlain(rawContent) : String(rawContent);
+  return {
+    id: String(raw.id || ''),
+    authorName: String(userObj.name || userObj.username || '成员'),
+    content,
+    createdAt: toIsoTimestamp(raw.createTime || raw.gmtCreate || raw.createdAt),
+  };
+}
+
+function normalizeBranch(raw) {
+  const commit = raw.commit && typeof raw.commit === 'object' ? raw.commit : {};
+  return {
+    name: String(raw.name || ''),
+    protected: Boolean(raw.protected),
+    defaultBranch: Boolean(raw.defaultBranch || raw.default),
+    commitId: String(commit.shortId || commit.id || '').slice(0, 8),
+    commitTitle: String(commit.title || commit.message || '').split(/\r?\n/)[0],
+    committedDate: String(commit.committedDate || commit.authoredDate || ''),
+    authorName: String(commit.authorName || ''),
+  };
+}
+
+function normalizeComment(raw) {
+  const author = raw.author && typeof raw.author === 'object' ? raw.author : {};
+  const rawContent = raw.content ?? raw.note ?? '';
+  const content =
+    typeof rawContent === 'object' ||
+    (typeof rawContent === 'string' && rawContent.trim().startsWith('{'))
+      ? stripRichTextToPlain(rawContent)
+      : String(rawContent);
+  return {
+    id: String(raw.commentBizId || raw.id || ''),
+    authorName: String(author.name || author.username || raw.authorName || '成员'),
+    content,
+    filePath: String(raw.filePath || raw.path || ''),
+    lineNumber: raw.lineNumber ? Number(raw.lineNumber) : null,
+    createdAt: String(raw.createdAt || raw.createTime || ''),
+    resolved: Boolean(raw.resolved),
+    commentType: String(raw.commentType || 'GLOBAL_COMMENT'),
+  };
+}
+
+function parsePaginationHeaders(headers, fallbackPage = 1, fallbackPerPage = 20, itemCount = 0) {
+  const num = (k) => {
+    const v = headers?.get?.(k);
+    const n = v !== null && v !== undefined && v !== '' ? Number(v) : NaN;
+    return Number.isFinite(n) ? n : null;
+  };
+  const page = num('x-page') || Number(fallbackPage) || 1;
+  const perPage = num('x-per-page') || Number(fallbackPerPage) || 20;
+  const total = num('x-total');
+  const totalPages = num('x-total-pages') ?? (total !== null ? Math.max(1, Math.ceil(total / perPage)) : null);
+  const nextPage = num('x-next-page');
+  const hasPrev = page > 1;
+  const hasNext =
+    totalPages !== null
+      ? page < totalPages
+      : nextPage !== null
+        ? nextPage > page
+        : itemCount >= perPage;
+  return { page, perPage, total, totalPages, hasPrev, hasNext };
+}
+
+export class YunxiaoApiClient {
+  constructor({ token, apiBase = DEFAULT_API_BASE } = {}) {
+    this.token = (token || '').trim();
+    this.apiBase = (apiBase || DEFAULT_API_BASE).trim().replace(/\/+$/, '');
+  }
+
+  async requestWithMeta(apiPath, { method = 'GET', query = null, body = null } = {}) {
+    if (isPlaceholderToken(this.token)) {
+      throw new Error('尚未配置有效的阿里云效个人访问令牌（YUNXIAO_ACCESS_TOKEN）。');
+    }
+
+    const url = new URL(`${this.apiBase}${apiPath.startsWith('/') ? apiPath : `/${apiPath}`}`);
+    if (query && typeof query === 'object') {
+      for (const [k, v] of Object.entries(query)) {
+        if (v !== undefined && v !== null && String(v) !== '') {
+          url.searchParams.set(k, String(v));
+        }
+      }
+    }
+
+    const headers = {
+      'Content-Type': 'application/json',
+      'x-yunxiao-token': this.token,
+    };
+
+    let res;
+    try {
+      res = await fetch(url, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      throw new Error(`无法连接到云效 OpenAPI（${this.apiBase}）：${err.message}`);
+    }
+
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+
+    if (!res.ok) {
+      const apiMsg =
+        json?.errorMessage || json?.message || json?.errorCode || text.slice(0, 200) || res.statusText;
+      if (res.status === 401) {
+        throw new Error(`令牌认证失败（HTTP 401）：令牌无效或已过期。详情：${apiMsg}`);
+      }
+      if (res.status === 403) {
+        throw new Error(
+          `权限不足（HTTP 403）：请检查令牌是否已勾选「组织管理（只读）」和「代码管理（读写）」权限。详情：${apiMsg}`
+        );
+      }
+      throw new Error(`云效接口返回错误（HTTP ${res.status}）：${apiMsg}`);
+    }
+
+    return { data: json, headers: res.headers };
+  }
+
+  async request(apiPath, opts = {}) {
+    const { data } = await this.requestWithMeta(apiPath, opts);
+    return data;
+  }
+
+  async getCurrentUser() {
+    const raw = await this.request('/oapi/v1/platform/user');
+    return normalizeUser(raw);
+  }
+
+  async listOrganizations() {
+    const raw = await this.request('/oapi/v1/platform/organizations');
+    return unwrapArray(raw).map(normalizeOrganization).filter((o) => o.id);
+  }
+
+  async verifyConnection() {
+    const [user, organizations] = await Promise.all([
+      this.getCurrentUser(),
+      this.listOrganizations(),
+    ]);
+    return { user, organizations };
+  }
+
+  async listRepositoriesPaged({ orgId, search = '', page = 1, perPage = 20 }) {
+    if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
+    const { data, headers } = await this.requestWithMeta(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories`,
+      {
+        query: {
+          page,
+          perPage,
+          search,
+          orderBy: 'last_activity_at',
+          sort: 'desc',
+        },
+      }
+    );
+    const items = unwrapArray(data).map(normalizeRepository);
+    return {
+      items,
+      pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+    };
+  }
+
+  async listRepositories(args) {
+    const { items } = await this.listRepositoriesPaged(args);
+    return items;
+  }
+
+  async listChangeRequestsPaged({
+    orgId,
+    projectIds = '',
+    authorIds = '',
+    reviewerIds = '',
+    state = 'opened',
+    search = '',
+    createdAfter = '',
+    createdBefore = '',
+    page = 1,
+    perPage = 20,
+  }) {
+    if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
+    const { data, headers } = await this.requestWithMeta(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/changeRequests`,
+      {
+        query: {
+          projectIds,
+          authorIds,
+          reviewerIds,
+          state,
+          search,
+          createdAfter,
+          createdBefore,
+          page,
+          perPage,
+          orderBy: 'updated_at',
+          sort: 'desc',
+        },
+      }
+    );
+    const items = unwrapArray(data).map((item) => normalizeChangeRequest(item, orgId));
+    return {
+      items,
+      pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+    };
+  }
+
+  async listChangeRequests(args) {
+    const { items } = await this.listChangeRequestsPaged(args);
+    return items;
+  }
+
+  async getChangeRequest({ orgId, repositoryId, localId }) {
+    if (!orgId || !repositoryId || !localId) {
+      throw new Error('查询 MR 详情需要 orgId、repositoryId 和 localId。');
+    }
+    const raw = await this.request(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests/${encodeURIComponent(localId)}`
+    );
+    return normalizeChangeRequest(raw?.result || raw, orgId);
+  }
+
+  async listChangeRequestComments({ orgId, repositoryId, localId }) {
+    if (!orgId || !repositoryId || !localId) return [];
+    const raw = await this.request(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests/${encodeURIComponent(localId)}/comments`
+    );
+    return unwrapArray(raw).map(normalizeComment);
+  }
+
+  async listChangeRequestPatches({ orgId, repositoryId, localId }) {
+    if (!orgId || !repositoryId || !localId) return [];
+    const raw = await this.request(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests/${encodeURIComponent(localId)}/diffs/patches`
+    );
+    return unwrapArray(raw);
+  }
+
+  async getCompare({ orgId, repositoryId, from, to, sourceType = '', targetType = '', straight = 'false' }) {
+    if (!orgId || !repositoryId || !from || !to) {
+      throw new Error('对比代码差异需要 orgId、repositoryId、from 和 to。');
+    }
+    const raw = await this.request(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/compares`,
+      {
+        query: {
+          from,
+          to,
+          sourceType,
+          targetType,
+          straight,
+        },
+      }
+    );
+    const data = raw?.result || raw || {};
+    const diffs = unwrapArray(data.diffs || data.files || []).map(normalizeDiffFile);
+    const commits = unwrapArray(data.commits || []).map(normalizeCommit);
+    const totalAdditions = diffs.reduce((acc, f) => acc + f.additions, 0);
+    const totalDeletions = diffs.reduce((acc, f) => acc + f.deletions, 0);
+    return {
+      diffs,
+      commits,
+      stats: {
+        fileCount: diffs.length,
+        additions: totalAdditions,
+        deletions: totalDeletions,
+      },
+    };
+  }
+
+  async getChangeRequestDiffs({
+    orgId,
+    repositoryId,
+    localId,
+    sourceBranch = '',
+    targetBranch = '',
+    sourceCommitId = '',
+    targetCommitId = '',
+  }) {
+    // 1. Try branch compare first for open MRs
+    if (targetBranch && sourceBranch) {
+      try {
+        return await this.getCompare({
+          orgId,
+          repositoryId,
+          from: targetBranch,
+          to: sourceBranch,
+          sourceType: 'branch',
+          targetType: 'branch',
+          straight: 'false',
+        });
+      } catch {
+        // Fall through to commit SHA / patch-set compare (e.g. deleted branch after merge)
+      }
+    }
+
+    // 2. Fallback to explicit commit SHAs if provided
+    if (targetCommitId && sourceCommitId) {
+      try {
+        return await this.getCompare({
+          orgId,
+          repositoryId,
+          from: targetCommitId,
+          to: sourceCommitId,
+          straight: 'false',
+        });
+      } catch {
+        // Fall through to patch sets
+      }
+    }
+
+    // 3. Fallback to latest patch set commit SHAs from Codeup
+    const patches = await this.listChangeRequestPatches({ orgId, repositoryId, localId });
+    const sourcePatch = patches.find((p) => String(p.relatedMergeItemType || '').toUpperCase().includes('SOURCE')) || patches[0];
+    const targetPatch = patches.find((p) => String(p.relatedMergeItemType || '').toUpperCase().includes('TARGET'));
+    const fromSha = targetPatch?.commitId || targetCommitId || targetBranch;
+    const toSha = sourcePatch?.commitId || sourceCommitId || sourceBranch;
+    if (!fromSha || !toSha) {
+      throw new Error('无法解析该 MR 的基准与变更提交（可能源分支已删除且无可用补丁集）。');
+    }
+    return await this.getCompare({
+      orgId,
+      repositoryId,
+      from: fromSha,
+      to: toSha,
+      straight: 'false',
+    });
+  }
+
+  async listBranchesPaged({ orgId, repositoryId, search = '', page = 1, perPage = 30 }) {
+    if (!orgId || !repositoryId) {
+      throw new Error('查询分支列表需要 orgId 和 repositoryId。');
+    }
+    const { data, headers } = await this.requestWithMeta(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/branches`,
+      {
+        query: {
+          search,
+          page,
+          perPage,
+          sort: 'updated_desc',
+        },
+      }
+    );
+    const items = unwrapArray(data).map(normalizeBranch);
+    return {
+      items,
+      pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+    };
+  }
+
+  async listBranches(args) {
+    const { items } = await this.listBranchesPaged(args);
+    return items;
+  }
+
+  async createChangeRequest({
+    orgId,
+    repositoryId,
+    title,
+    description = '',
+    sourceBranch,
+    targetBranch,
+    sourceProjectId,
+    targetProjectId,
+    workItemIds = '',
+  }) {
+    if (!orgId || !repositoryId || !title || !sourceBranch || !targetBranch) {
+      throw new Error('创建 MR 需要 orgId、repositoryId、title、sourceBranch 和 targetBranch。');
+    }
+    const numericId = /^\d+$/.test(String(repositoryId)) ? Number(repositoryId) : repositoryId;
+    const body = {
+      title: title.trim(),
+      description,
+      sourceBranch,
+      targetBranch,
+      sourceProjectId: sourceProjectId ? Number(sourceProjectId) : numericId,
+      targetProjectId: targetProjectId ? Number(targetProjectId) : numericId,
+    };
+    if (workItemIds && String(workItemIds).trim()) {
+      body.workItemIds = String(workItemIds).trim();
+    }
+    const raw = await this.request(
+      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests`,
+      {
+        method: 'POST',
+        body,
+      }
+    );
+    return normalizeChangeRequest(raw?.result || raw, orgId);
+  }
+
+  // ==================== Projex (Requirements & Tasks) ====================
+
+  async listProjects({ orgId, search = '', page = 1, perPage = 30 }) {
+    if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
+    const body = { page, perPage };
+    if (search) {
+      body.conditions = JSON.stringify({
+        conditionGroups: [[{ fieldIdentifier: 'name', operator: 'CONTAINS', value: [search], className: 'string', format: 'input' }]],
+      });
+    }
+    const raw = await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects:search`,
+      { method: 'POST', body }
+    );
+    return unwrapArray(raw).map(normalizeProject).filter((p) => p.id);
+  }
+
+  async listWorkitemsPaged({
+    orgId,
+    spaceId,
+    category = 'Req',
+    scope = 'all',
+    userId = '',
+    search = '',
+    page = 1,
+    perPage = 20,
+  }) {
+    if (!orgId || !spaceId) {
+      throw new Error('查询需求/任务需要 orgId 和 spaceId（项目 ID）。');
+    }
+    const conds = [];
+    if (scope === 'assigned' && userId) {
+      conds.push({
+        fieldIdentifier: 'assignedTo',
+        operator: 'CONTAINS',
+        value: [userId],
+        className: 'user',
+        format: 'list',
+      });
+    } else if (scope === 'created' && userId) {
+      conds.push({
+        fieldIdentifier: 'creator',
+        operator: 'CONTAINS',
+        value: [userId],
+        className: 'user',
+        format: 'list',
+      });
+    }
+    if (search && search.trim()) {
+      conds.push({
+        fieldIdentifier: 'subject',
+        operator: 'CONTAINS',
+        value: [search.trim()],
+        className: 'string',
+        format: 'input',
+      });
+    }
+
+    const body = {
+      spaceId,
+      category,
+      page,
+      perPage,
+      orderBy: 'gmtModified',
+      sort: 'desc',
+    };
+    if (conds.length > 0) {
+      body.conditions = JSON.stringify({ conditionGroups: [conds] });
+    }
+
+    const { data, headers } = await this.requestWithMeta(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/workitems:search`,
+      { method: 'POST', body }
+    );
+    const items = unwrapArray(data).map((item) => normalizeWorkitem(item, category));
+    return {
+      items,
+      pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+    };
+  }
+
+  async listWorkitems(args) {
+    const { items } = await this.listWorkitemsPaged(args);
+    return items;
+  }
+
+  async getWorkitem({ orgId, workitemId, category = 'Req' }) {
+    if (!orgId || !workitemId) {
+      throw new Error('查询工作项详情需要 orgId 和 workitemId。');
+    }
+    const raw = await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/workitems/${encodeURIComponent(workitemId)}`
+    );
+    return normalizeWorkitem(raw?.result || raw, category);
+  }
+
+  async listOrgMembers({ orgId, perPage = 100 }) {
+    if (!orgId) return [];
+    const raw = await this.request(
+      `/oapi/v1/platform/organizations/${encodeURIComponent(orgId)}/members`,
+      { query: { page: 1, perPage } }
+    );
+    const seen = new Set();
+    const list = [];
+    for (const m of unwrapArray(raw)) {
+      const uid = String(m?.userId || m?.id || '').trim();
+      const name = String(m?.name || m?.nickName || m?.username || '').trim();
+      if (!uid || !name || seen.has(uid)) continue;
+      seen.add(uid);
+      list.push({
+        id: uid,
+        name,
+        email: String(m?.email || ''),
+        status: String(m?.status || ''),
+      });
+    }
+    return list;
+  }
+
+  async getWorkitemCreateMeta({ orgId, spaceId, category = 'Task', workitemTypeId = '' }) {
+    if (!orgId || !spaceId) {
+      throw new Error('获取创建工作项配置需要 orgId 和 spaceId。');
+    }
+    const typesRaw = await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(spaceId)}/workitemTypes`,
+      { query: { category } }
+    );
+    const workitemTypes = unwrapArray(typesRaw)
+      .map((t) => ({
+        id: String(t?.id || ''),
+        name: String(t?.name || ''),
+        defaultType: Boolean(t?.defaultType),
+      }))
+      .filter((t) => t.id);
+
+    const selectedType =
+      workitemTypes.find((t) => t.id === workitemTypeId) ||
+      workitemTypes.find((t) => t.defaultType) ||
+      workitemTypes[0] ||
+      null;
+
+    if (!selectedType) {
+      return {
+        workitemTypes: [],
+        selectedTypeId: '',
+        fields: {},
+        sprints: [],
+      };
+    }
+
+    const [fieldsRaw, sprintsRaw, workflowRaw] = await Promise.all([
+      this.request(
+        `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(spaceId)}/workitemTypes/${encodeURIComponent(selectedType.id)}/fields`
+      ).catch(() => []),
+      this.request(
+        `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(spaceId)}/sprints`,
+        { query: { page: 1, perPage: 30 } }
+      ).catch(() => []),
+      this.request(
+        `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(spaceId)}/workitemTypes/${encodeURIComponent(selectedType.id)}/workflows`
+      ).catch(() => null),
+    ]);
+
+    const fieldList = unwrapArray(fieldsRaw);
+    const findField = (pred) => fieldList.find(pred) || null;
+    const priorityField = findField((f) => String(f?.id) === 'priority' || f?.name === '优先级');
+    const startDateField = findField((f) => String(f?.id) === '79' || f?.name === '计划开始时间');
+    const endDateField = findField((f) => String(f?.id) === '80' || f?.name === '计划完成时间');
+    const hoursField = findField((f) => String(f?.id) === '101586' || f?.name === '预计工时');
+
+    const normalizeField = (f) =>
+      f
+        ? {
+            id: String(f.id),
+            name: String(f.name || ''),
+            format: String(f.format || ''),
+            required: Boolean(f.required || f.isRequired),
+            defaultValue: f.defaultValue ? String(f.defaultValue) : '',
+            options: Array.isArray(f.options)
+              ? f.options.map((o) => ({
+                  id: String(o?.id || o?.value || ''),
+                  label: String(o?.displayValue || o?.value || ''),
+                }))
+              : [],
+          }
+        : null;
+
+    const sprints = unwrapArray(sprintsRaw)
+      .map((s) => ({
+        id: String(s?.id || ''),
+        name: String(s?.name || ''),
+        status: String(s?.status || ''),
+      }))
+      .filter((s) => s.id && s.status !== 'ARCHIVED');
+
+    const wfObj = workflowRaw?.result || workflowRaw || {};
+    const statuses = unwrapArray(wfObj.statuses || wfObj.workflowStatuses || [])
+      .map((st) => {
+        const name = String(st?.displayName || st?.name || '');
+        const nameEn = String(st?.nameEn || '');
+        return {
+          id: String(st?.id || ''),
+          name,
+          tone: classifyWorkitemStatusTone(name, nameEn),
+        };
+      })
+      .filter((st) => st.id && st.name);
+
+    return {
+      workitemTypes,
+      selectedTypeId: selectedType.id,
+      fields: {
+        priority: normalizeField(priorityField),
+        startDate: normalizeField(startDateField),
+        endDate: normalizeField(endDateField),
+        estimatedHours: normalizeField(hoursField),
+      },
+      sprints,
+      statuses,
+    };
+  }
+
+  async getWorkitemWorkflow({ orgId, spaceId, workitemTypeId }) {
+    if (!orgId || !spaceId || !workitemTypeId) return [];
+    const raw = await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(spaceId)}/workitemTypes/${encodeURIComponent(workitemTypeId)}/workflows`
+    );
+    const wfObj = raw?.result || raw || {};
+    return unwrapArray(wfObj.statuses || wfObj.workflowStatuses || [])
+      .map((st) => {
+        const name = String(st?.displayName || st?.name || '');
+        const nameEn = String(st?.nameEn || '');
+        return {
+          id: String(st?.id || ''),
+          name,
+          tone: classifyWorkitemStatusTone(name, nameEn),
+        };
+      })
+      .filter((st) => st.id && st.name);
+  }
+
+  async updateWorkitem({
+    orgId,
+    workitemId,
+    subject,
+    description,
+    status,
+    assignedTo,
+    priority,
+    sprint,
+    customFieldValues,
+    category = 'Task',
+  }) {
+    if (!orgId || !workitemId) {
+      throw new Error('更新工作项需要 orgId 和 workitemId。');
+    }
+    const body = {};
+    if (subject !== undefined) body.subject = String(subject).trim();
+    if (description !== undefined) {
+      body.description = String(description);
+      body.formatType = 'MARKDOWN';
+    }
+    if (status !== undefined && String(status).trim()) body.status = String(status).trim();
+    if (assignedTo !== undefined && String(assignedTo).trim()) body.assignedTo = String(assignedTo).trim();
+    if (priority !== undefined && String(priority).trim()) body.priority = String(priority).trim();
+    if (sprint !== undefined) body.sprint = String(sprint).trim();
+    if (customFieldValues && typeof customFieldValues === 'object') {
+      for (const [k, v] of Object.entries(customFieldValues)) {
+        if (k && v !== undefined && v !== null && String(v) !== '') {
+          body[k] = String(v);
+        }
+      }
+    }
+    if (Object.keys(body).length === 0) {
+      throw new Error('没有需要更新的字段。');
+    }
+
+    await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/workitems/${encodeURIComponent(workitemId)}`,
+      { method: 'PUT', body }
+    );
+    return this.getWorkitem({ orgId, workitemId, category });
+  }
+
+  async createDailyReport({
+    orgId,
+    spaceId,
+    date,
+    assignedTo,
+    hours = '8',
+    markDone = true,
+  }) {
+    if (!orgId || !spaceId || !date || !assignedTo) {
+      throw new Error('创建日报需要 orgId、spaceId、date（YYYY-MM-DD）和 assignedTo。');
+    }
+    const cleanDate = String(date).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new Error(`日报日期格式不正确：${cleanDate}（应为 YYYY-MM-DD）`);
+    }
+
+    // Duplicate guard: check if this user already has a Task titled with this date
+    try {
+      const existing = await this.listWorkitems({
+        orgId,
+        spaceId,
+        category: 'Task',
+        scope: 'assigned',
+        userId: assignedTo,
+        search: cleanDate,
+        perPage: 10,
+      });
+      const dup = existing.find(
+        (t) => String(t.subject || '').trim() === cleanDate || String(t.planStartDate || '') === cleanDate
+      );
+      if (dup) {
+        return { workitem: dup, alreadyExisted: true };
+      }
+    } catch {
+      // Non-fatal; proceed to create
+    }
+
+    const meta = await this.getWorkitemCreateMeta({ orgId, spaceId, category: 'Task' });
+    if (!meta.selectedTypeId) {
+      throw new Error('当前项目未配置「任务」工作项类型，请切换到支持任务的项目（如技术部项目大盘）。');
+    }
+
+    const fields = meta.fields || {};
+    const customFieldValues = {};
+    if (fields.priority) {
+      const defaultPriority =
+        fields.priority.defaultValue ||
+        fields.priority.options?.find((o) => o.label === '中')?.id ||
+        fields.priority.options?.[0]?.id ||
+        '';
+      if (defaultPriority) customFieldValues[fields.priority.id] = defaultPriority;
+    }
+    if (fields.startDate) customFieldValues[fields.startDate.id] = cleanDate;
+    if (fields.endDate) customFieldValues[fields.endDate.id] = cleanDate;
+    if (fields.estimatedHours && hours) customFieldValues[fields.estimatedHours.id] = String(hours);
+
+    let created = await this.createWorkitem({
+      orgId,
+      spaceId,
+      workitemTypeId: meta.selectedTypeId,
+      subject: cleanDate,
+      assignedTo,
+      customFieldValues,
+      category: 'Task',
+    });
+
+    if (markDone && created?.id) {
+      const doneStatus =
+        (meta.statuses || []).find((s) => s.name === '已完成') ||
+        (meta.statuses || []).find((s) => s.tone === 'done');
+      if (doneStatus?.id && String(created.statusId) !== String(doneStatus.id)) {
+        try {
+          created = await this.updateWorkitem({
+            orgId,
+            workitemId: created.id,
+            status: doneStatus.id,
+            category: 'Task',
+          });
+        } catch {
+          // Keep created task even if status transition fails
+        }
+      }
+    }
+
+    return { workitem: created, alreadyExisted: false };
+  }
+
+  async createWorkitem({
+    orgId,
+    spaceId,
+    workitemTypeId,
+    subject,
+    assignedTo,
+    description = '',
+    parentId = '',
+    sprint = '',
+    customFieldValues = null,
+    category = 'Task',
+  }) {
+    if (!orgId || !spaceId || !workitemTypeId || !subject || !assignedTo) {
+      throw new Error('创建任务需要项目、类型、标题和负责人。');
+    }
+    const body = {
+      spaceId,
+      workitemTypeId,
+      subject: subject.trim(),
+      assignedTo,
+    };
+    if (description && description.trim()) {
+      body.description = description.trim();
+      body.formatType = 'MARKDOWN';
+    }
+    if (parentId && parentId.trim()) {
+      body.parentId = parentId.trim();
+    }
+    if (sprint && sprint.trim()) {
+      body.sprint = sprint.trim();
+    }
+    if (customFieldValues && typeof customFieldValues === 'object' && Object.keys(customFieldValues).length > 0) {
+      body.customFieldValues = customFieldValues;
+    }
+
+    const raw = await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/workitems`,
+      { method: 'POST', body }
+    );
+    const createdObj = raw?.result || raw || {};
+    const createdId = String(createdObj?.id || '');
+    if (createdId && !createdObj.serialNumber) {
+      try {
+        return await this.getWorkitem({ orgId, workitemId: createdId, category });
+      } catch {
+        // Fall back to normalized raw creation response
+      }
+    }
+    return normalizeWorkitem(createdObj, category);
+  }
+
+  async listWorkitemComments({ orgId, workitemId }) {
+    if (!orgId || !workitemId) return [];
+    const raw = await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/workitems/${encodeURIComponent(workitemId)}/comments`
+    );
+    return unwrapArray(raw).map(normalizeWorkitemComment);
+  }
+
+  async listWorkitemActivities({ orgId, workitemId }) {
+    if (!orgId || !workitemId) return [];
+    const raw = await this.request(
+      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/workitems/${encodeURIComponent(workitemId)}/activities`
+    );
+    return unwrapArray(raw);
+  }
+
+  async listWorkitemRelatedCode({ orgId, workitemId }) {
+    if (!orgId || !workitemId) return [];
+    const activities = await this.listWorkitemActivities({ orgId, workitemId });
+    // Replay association events in chronological order so disassociated items are removed
+    const chronological = [...activities].sort(
+      (a, b) => Number(a?.eventTime || 0) - Number(b?.eventTime || 0)
+    );
+    const activeMap = new Map();
+    for (const act of chronological) {
+      if (act?.eventType !== 'workitem.association.changed') continue;
+      const resType = String(act?.relatedResource?.resourceType || '');
+      const resId = String(act?.relatedResource?.resourceId || '').trim();
+      if (!resType || !resId) continue;
+      if (!/codeup|branch|commit|merge|change/i.test(resType)) continue;
+      const key = `${resType}:${resId}`;
+      const action = String(act?.actionType || '').toLowerCase();
+      if (action === 'associate' || action === 'add' || action === 'create') {
+        activeMap.set(key, {
+          resourceType: resType,
+          resourceId: resId,
+          operatorId: String(act?.operator?.id || ''),
+          operatorName: String(act?.operator?.name || ''),
+          eventTime: Number(act?.eventTime || 0),
+          associatedAt: toIsoTimestamp(act?.eventTime),
+        });
+      } else if (/disassociate|unassociate|remove|delete|cancel/.test(action)) {
+        activeMap.delete(key);
+      }
+    }
+
+    const activeEvents = [...activeMap.values()].sort((a, b) => b.eventTime - a.eventTime);
+    if (activeEvents.length === 0) return [];
+
+    const mrEvents = activeEvents.filter((e) => e.resourceType.toLowerCase() === 'codeupchange');
+    const otherEvents = activeEvents.filter((e) => e.resourceType.toLowerCase() !== 'codeupchange');
+
+    const results = [];
+    if (mrEvents.length > 0) {
+      const targetLocalIds = new Set(mrEvents.map((e) => e.resourceId));
+      const operatorIds = [...new Set(mrEvents.map((e) => e.operatorId).filter(Boolean))];
+      const candidateMap = new Map();
+
+      const addCandidates = (list) => {
+        for (const mr of list) {
+          if (targetLocalIds.has(String(mr.localId))) {
+            candidateMap.set(`${mr.projectId}:${mr.localId}`, mr);
+          }
+        }
+      };
+
+      // Pass 1: fast lookup scoped to the operators who linked the MRs (all states)
+      if (operatorIds.length > 0) {
+        try {
+          const byOps = await this.listChangeRequests({
+            orgId,
+            authorIds: operatorIds.join(','),
+            state: '',
+            perPage: 100,
+          });
+          addCandidates(byOps);
+        } catch {
+          // Fallback below
+        }
+      }
+
+      // Pass 2: if any localId wasn't found under operatorIds, query org-wide around event time window
+      const matchedLocalIds = new Set([...candidateMap.values()].map((m) => String(m.localId)));
+      const missingEvents = mrEvents.filter((e) => !matchedLocalIds.has(e.resourceId));
+      if (missingEvents.length > 0) {
+        try {
+          const times = missingEvents.map((e) => e.eventTime).filter((t) => t > 0);
+          const queryOpts = { orgId, state: '', perPage: 100 };
+          if (times.length > 0) {
+            const minT = Math.min(...times);
+            const maxT = Math.max(...times);
+            queryOpts.createdAfter = new Date(minT - 30 * 86400 * 1000).toISOString();
+            queryOpts.createdBefore = new Date(maxT + 2 * 86400 * 1000).toISOString();
+          }
+          const wide = await this.listChangeRequests(queryOpts);
+          addCandidates(wide);
+        } catch {
+          // Ignore fallback errors
+        }
+      }
+
+      // Verify matched candidates in parallel via getChangeRequest -> relatedWorkItems
+      const allCandidates = [...candidateMap.values()];
+      const verifiedDetails = await Promise.all(
+        allCandidates.map(async (cand) => {
+          try {
+            const detail = await this.getChangeRequest({
+              orgId,
+              repositoryId: cand.projectId,
+              localId: cand.localId,
+            });
+            const exactLinked =
+              Array.isArray(detail.relatedWorkItems) &&
+              detail.relatedWorkItems.some((w) => String(w.id) === String(workitemId));
+            return { cand, detail, exactLinked };
+          } catch {
+            return { cand, detail: null, exactLinked: false };
+          }
+        })
+      );
+
+      const resolvedByLocalId = new Map();
+      for (const entry of verifiedDetails) {
+        if (entry.exactLinked && entry.detail) {
+          const mergedMr = {
+            ...entry.cand,
+            ...entry.detail,
+            organizationId: orgId,
+            projectId: entry.detail.projectId || entry.cand.projectId,
+            repoName: entry.detail.repoName || entry.cand.repoName,
+            webUrl: entry.detail.webUrl || entry.cand.webUrl,
+          };
+          const list = resolvedByLocalId.get(String(mergedMr.localId)) || [];
+          list.push(mergedMr);
+          resolvedByLocalId.set(String(mergedMr.localId), list);
+        }
+      }
+
+      const seenMrKeys = new Set();
+      for (const ev of mrEvents) {
+        const matchedList = resolvedByLocalId.get(ev.resourceId) || [];
+        if (matchedList.length > 0) {
+          for (const mr of matchedList) {
+            const mrKey = `${mr.projectId}:${mr.localId}`;
+            if (seenMrKeys.has(mrKey)) continue;
+            seenMrKeys.add(mrKey);
+            results.push({
+              kind: 'mr',
+              localId: mr.localId,
+              projectId: mr.projectId,
+              repoName: mr.repoName,
+              title: mr.title,
+              state: mr.state,
+              sourceBranch: mr.sourceBranch,
+              targetBranch: mr.targetBranch,
+              authorName: mr.authorName || ev.operatorName,
+              updatedAt: mr.updatedAt,
+              associatedAt: ev.associatedAt,
+              webUrl: mr.webUrl,
+              mr,
+            });
+          }
+        } else {
+          results.push({
+            kind: 'mr',
+            localId: ev.resourceId,
+            projectId: '',
+            repoName: '',
+            title: `合并请求 !${ev.resourceId}`,
+            state: 'unknown',
+            sourceBranch: '',
+            targetBranch: '',
+            authorName: ev.operatorName,
+            updatedAt: ev.associatedAt,
+            associatedAt: ev.associatedAt,
+            webUrl: '',
+            unresolved: true,
+          });
+        }
+      }
+    }
+
+    for (const ev of otherEvents) {
+      const lower = ev.resourceType.toLowerCase();
+      results.push({
+        kind: lower.includes('commit') ? 'commit' : 'branch',
+        localId: ev.resourceId,
+        projectId: '',
+        repoName: '',
+        title: ev.resourceId,
+        state: 'opened',
+        sourceBranch: lower.includes('branch') ? ev.resourceId : '',
+        targetBranch: '',
+        authorName: ev.operatorName,
+        updatedAt: ev.associatedAt,
+        associatedAt: ev.associatedAt,
+        webUrl: '',
+        unresolved: true,
+      });
+    }
+
+    return results;
+  }
+}
+
+export function createClientFromConfig(pluginRoot = '', overrides = {}) {
+  const cfg = loadPluginConfig(pluginRoot);
+  return new YunxiaoApiClient({
+    token: overrides.token !== undefined ? overrides.token : cfg.YUNXIAO_ACCESS_TOKEN,
+    apiBase: overrides.apiBase !== undefined ? overrides.apiBase : cfg.YUNXIAO_API_BASE || DEFAULT_API_BASE,
+  });
+}

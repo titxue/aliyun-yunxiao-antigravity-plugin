@@ -1,0 +1,15 @@
+{
+  "name": "aliyun-yunxiao",
+  "displayName": "阿里云效 Codeup 深度集成",
+  "version": "0.2.0",
+  "description": "阿里云效（Yunxiao）深度集成插件：提供 Powertools 风格原生侧栏与 MCP App 可视化工作台，支持 Codeup 合并请求/仓库/分支/Diff 审查、Projex 需求与任务看板、一键 AI 开发与 Review，以及本地仓库上下文识别与高危推送拦截。",
+  "author": {
+    "name": "Team DevOps"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开阿里云效 Codeup 可视化工作台（配置令牌 / 查看 MR 看板）",
+    "基于当前分支改动，帮我创建一份规范的 Codeup 合并请求（MR）",
+    "对当前仓库最新的 Codeup MR 进行智能 Code Review 并输出评审报告"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "aliyun-yunxiao-workbench": {
+      "command": "node",
+      "args": [
+        "-e",
+        "Promise.all([import('node:fs'),import('node:os'),import('node:path'),import('node:url')]).then(async ([{default:fs},{default:os},{default:path},{pathToFileURL}])=>{const candidates=[process.env.PLUGIN_ROOT&&path.join(process.env.PLUGIN_ROOT,'sidecars','workbench','dist','server.mjs'),process.env.PLUGIN_ROOT&&path.join(process.env.PLUGIN_ROOT,'sidecars','workbench','server.mjs'),path.resolve('sidecars/workbench/dist/server.mjs'),path.resolve('sidecars/workbench/server.mjs'),path.join(os.homedir(),'.gemini','config','plugins','aliyun-yunxiao','sidecars','workbench','dist','server.mjs')].filter(Boolean);const target=candidates.find((p)=>fs.existsSync(p));if(!target){console.error('[aliyun-yunxiao] workbench server.mjs not found. Checked:',candidates);process.exit(1);}const mod=await import(pathToFileURL(target).href);if(typeof mod.startWorkbenchServer==='function'){await mod.startWorkbenchServer();}}).catch((err)=>{console.error('[aliyun-yunxiao-workbench] Fatal:',err);process.exit(1);})"
+      ]
+    },
+    "aliyun-yunxiao-devops": {
+      "command": "node",
+      "args": [
+        "-e",
+        "Promise.all([import('node:fs'),import('node:os'),import('node:path'),import('node:url')]).then(async ([{default:fs},{default:os},{default:path},{pathToFileURL}])=>{const candidates=[process.env.PLUGIN_ROOT&&path.join(process.env.PLUGIN_ROOT,'scripts','launch-yunxiao-mcp.mjs'),path.resolve('scripts/launch-yunxiao-mcp.mjs'),path.join(os.homedir(),'.gemini','config','plugins','aliyun-yunxiao','scripts','launch-yunxiao-mcp.mjs')].filter(Boolean);const target=candidates.find((p)=>fs.existsSync(p));if(!target){console.error('[aliyun-yunxiao] launch-yunxiao-mcp.mjs not found. Checked:',candidates);process.exit(1);}await import(pathToFileURL(target).href);}).catch((err)=>{console.error('[aliyun-yunxiao-devops] Fatal:',err);process.exit(1);})"
+      ]
+    }
+  }
+}

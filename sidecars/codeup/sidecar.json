@@ -1,0 +1,23 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "env": {
+    "NODE_USE_ENV_PROXY": "0"
+  },
+  "restart_policy": "always",
+  "display_name": "云效 Codeup",
+  "description": "阿里云效 Codeup 可视化工作台：图形化配置并校验个人访问令牌、浏览/筛选/创建合并请求（MR）、查看仓库与分支，并一键发起 AI 智能 Code Review。",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "云效 Codeup",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "云效 Codeup"
+      }
+    ]
+  }
+}

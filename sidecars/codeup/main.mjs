@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+/**
+ * Antigravity Native Sidecar UI Backend for Alibaba Cloud Yunxiao Codeup.
+ * Appears natively inside the right-hand "Plugins" (插件) menu alongside
+ * Colab 算力面板 / Powertools / Swarm, and supports sidecar://aliyun-yunxiao/codeup/ pills.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Response, SidecarApp } from 'sidecar_sdk';
+import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
+import {
+  DEFAULT_API_BASE,
+  createClientFromConfig,
+  getSafeConfigStatus,
+  isPlaceholderToken,
+  saveEnvConfig,
+} from '../workbench/yunxiao-client.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const pluginRoot = path.resolve(__dirname, '..', '..');
+
+function normalizeWorkspaceUri(uri) {
+  if (!uri || typeof uri !== 'string') return '';
+  if (uri.startsWith('file:///')) {
+    const decoded = decodeURIComponent(uri.slice('file:///'.length));
+    if (/^[A-Za-z]:/.test(decoded)) {
+      return decoded.replace(/\//g, '\\');
+    }
+    return `/${decoded}`;
+  }
+  return uri;
+}
+
+function resolveSidecarHtmlPath() {
+  const candidates = [
+    process.env.YUNXIAO_SIDECAR_HTML,
+    path.join(pluginRoot, 'ui', 'dist', 'sidecar.html'),
+    path.join(os.homedir(), '.gemini', 'config', 'plugins', 'aliyun-yunxiao', 'ui', 'dist', 'sidecar.html'),
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return '';
+}
+
+function getUiVersion() {
+  const p = resolveSidecarHtmlPath();
+  if (!p) return 'missing';
+  try {
+    const st = fs.statSync(p);
+    return `${Math.floor(st.mtimeMs)}-${st.size}`;
+  } catch {
+    return 'unknown';
+  }
+}
+
+function loadSidecarHtml() {
+  const p = resolveSidecarHtmlPath();
+  if (p) {
+    return fs.readFileSync(p, 'utf8');
+  }
+  return '<!doctype html><html><body><p>sidecar.html not built. Run npm run build.</p></body></html>';
+}
+
+async function buildBootstrapState({ workspaceUris = [], workspacePath = '', tab = '', state = 'opened', search = '' } = {}) {
+  const config = getSafeConfigStatus(pluginRoot);
+
+  const candidates = [];
+  if (workspacePath) candidates.push(normalizeWorkspaceUri(workspacePath));
+  if (Array.isArray(workspaceUris)) {
+    for (const u of workspaceUris) {
+      const p = normalizeWorkspaceUri(u);
+      if (p && !candidates.includes(p)) candidates.push(p);
+    }
+  }
+
+  let localRepo = null;
+  for (const dir of candidates) {
+    const detected = detectCodeupRepo(dir, { pluginRoot });
+    if (detected.isGitRepo && detected.isCodeup) {
+      localRepo = detected;
+      break;
+    }
+    if (!localRepo && detected.isGitRepo) {
+      localRepo = detected;
+    }
+  }
+
+  let user = null;
+  let organizations = [];
+  let connectionError = '';
+
+  if (config.configured) {
+    try {
+      const client = createClientFromConfig(pluginRoot);
+      const verified = await client.verifyConnection();
+      user = verified.user;
+      organizations = verified.organizations;
+    } catch (err) {
+      connectionError = err.message || String(err);
+    }
+  }
+
+  const preferredOrgId =
+    (localRepo?.isCodeup && localRepo.organizationId) ||
+    config.defaultOrgId ||
+    organizations[0]?.id ||
+    '';
+
+  const initialTab = tab || (config.configured && !connectionError ? 'pull-requests' : 'settings');
+
+  return {
+    ok: true,
+    uiVersion: getUiVersion(),
+    config,
+    user,
+    organizations,
+    selectedOrgId: preferredOrgId,
+    localRepo,
+    connectionError,
+    initialTab,
+    initialStateFilter: state || 'opened',
+    initialSearch: search || '',
+  };
+}
+
+const app = new SidecarApp();
+
+app.page('/', () => new Response(loadSidecarHtml(), {
+  contentType: 'text/html; charset=utf-8',
+  headers: {
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    Pragma: 'no-cache',
+  },
+}));
+
+app.api('/api/yunxiao_app_ui_version', async () => {
+  return { ok: true, uiVersion: getUiVersion() };
+});
+
+app.api('/api/yunxiao_app_get_state', async (data = {}) => {
+  return await buildBootstrapState(data);
+});
+
+app.api('/api/yunxiao_app_save_config', async (data = {}) => {
+  const inputToken = (data.token || '').trim();
+  const apiBase = (data.apiBase || '').trim() || DEFAULT_API_BASE;
+  const client = createClientFromConfig(pluginRoot, {
+    token: inputToken !== '' ? inputToken : undefined,
+    apiBase,
+  });
+
+  if (isPlaceholderToken(client.token)) {
+    throw new Error('请输入有效的阿里云效个人访问令牌（通常以 pt- 开头）。');
+  }
+
+  const verified = await client.verifyConnection();
+  let savedPath = '';
+  if (!data.testOnly) {
+    savedPath = saveEnvConfig({
+      token: inputToken !== '' ? inputToken : undefined,
+      apiBase,
+      defaultOrgId: data.defaultOrgId,
+      toolsets: data.toolsets,
+      codeupHosts: data.codeupHosts,
+    });
+  }
+
+  return {
+    ok: true,
+    testOnly: Boolean(data.testOnly),
+    savedPath,
+    user: verified.user,
+    organizations: verified.organizations,
+    config: getSafeConfigStatus(pluginRoot),
+  };
+});
+
+app.api('/api/yunxiao_app_clear_token', async () => {
+  const savedPath = saveEnvConfig({ clearToken: true });
+  return {
+    ok: true,
+    savedPath,
+    config: getSafeConfigStatus(pluginRoot),
+  };
+});
+
+app.api('/api/yunxiao_app_list_repositories', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const { items: repositories, pagination } = await client.listRepositoriesPaged(data);
+  return { ok: true, repositories, pagination };
+});
+
+app.api('/api/yunxiao_app_list_change_requests', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const { items: changeRequests, pagination } = await client.listChangeRequestsPaged(data);
+  return { ok: true, changeRequests, pagination };
+});
+
+app.api('/api/yunxiao_app_get_change_request', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const [detail, comments] = await Promise.all([
+    client.getChangeRequest(data),
+    client.listChangeRequestComments(data).catch(() => []),
+  ]);
+  return { ok: true, detail, comments };
+});
+
+app.api('/api/yunxiao_app_list_branches', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const { items: branches, pagination } = await client.listBranchesPaged(data);
+  return { ok: true, branches, pagination };
+});
+
+app.api('/api/yunxiao_app_get_mr_diffs', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const result = await client.getChangeRequestDiffs(data);
+  return { ok: true, ...result };
+});
+
+app.api('/api/yunxiao_app_create_change_request', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const created = await client.createChangeRequest(data);
+  return { ok: true, created };
+});
+
+app.api('/api/yunxiao_app_list_projects', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const projects = await client.listProjects(data);
+  return { ok: true, projects };
+});
+
+app.api('/api/yunxiao_app_list_workitems', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const { items: workitems, pagination } = await client.listWorkitemsPaged(data);
+  return { ok: true, workitems, pagination };
+});
+
+app.api('/api/yunxiao_app_get_workitem', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const [detail, comments] = await Promise.all([
+    client.getWorkitem(data),
+    client.listWorkitemComments(data).catch(() => []),
+  ]);
+  return { ok: true, detail, comments };
+});
+
+app.api('/api/yunxiao_app_list_workitem_code', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const relatedCode = await client.listWorkitemRelatedCode(data);
+  return { ok: true, relatedCode };
+});
+
+app.api('/api/yunxiao_app_list_org_members', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const members = await client.listOrgMembers(data);
+  return { ok: true, members };
+});
+
+app.api('/api/yunxiao_app_get_workitem_create_meta', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const meta = await client.getWorkitemCreateMeta(data);
+  return { ok: true, ...meta };
+});
+
+app.api('/api/yunxiao_app_create_workitem', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const created = await client.createWorkitem(data);
+  return { ok: true, created };
+});
+
+app.api('/api/yunxiao_app_get_workitem_workflow', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const statuses = await client.getWorkitemWorkflow(data);
+  return { ok: true, statuses };
+});
+
+app.api('/api/yunxiao_app_update_workitem', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const updated = await client.updateWorkitem(data);
+  return { ok: true, updated };
+});
+
+app.api('/api/yunxiao_app_create_daily_report', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const result = await client.createDailyReport(data);
+  return { ok: true, ...result };
+});
+
+// Auto-restart backend when installed JS files are updated on disk (paired with restart_policy: "always")
+const watchedBackendFiles = [
+  __filename,
+  path.join(pluginRoot, 'sidecars', 'workbench', 'yunxiao-client.mjs'),
+];
+const initialBackendMtimes = new Map(
+  watchedBackendFiles.map((f) => {
+    try {
+      return [f, fs.statSync(f).mtimeMs];
+    } catch {
+      return [f, 0];
+    }
+  })
+);
+let restarting = false;
+setInterval(() => {
+  if (restarting) return;
+  for (const [file, prevMtime] of initialBackendMtimes.entries()) {
+    try {
+      const curMtime = fs.statSync(file).mtimeMs;
+      if (prevMtime && curMtime !== prevMtime) {
+        restarting = true;
+        console.log(`[aliyun-yunxiao-sidecar] Backend updated (${path.basename(file)}), restarting...`);
+        Promise.resolve(app.close()).finally(() => process.exit(0));
+        return;
+      }
+    } catch {
+      // Ignore transient unlink/copy windows
+    }
+  }
+}, 2500).unref();
+
+app.run().catch((err) => {
+  console.error('[aliyun-yunxiao-sidecar] Fatal error:', err);
+  process.exit(1);
+});

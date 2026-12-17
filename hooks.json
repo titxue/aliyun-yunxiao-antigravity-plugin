@@ -1,0 +1,27 @@
+{
+  "aliyun-yunxiao-session-context": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/session-context-hook.mjs",
+        "timeout": 8
+      }
+    ]
+  },
+  "aliyun-yunxiao-git-safety": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/git-safety-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

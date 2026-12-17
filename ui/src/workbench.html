@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>云效 Codeup</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div id="app" class="pt-page">
+    <!-- Sticky Powertools Header -->
+    <header id="pt-header-wrap" class="pt-header-wrap">
+      <div class="pt-header">
+        <div class="pt-brand-row">
+          <div class="pt-heading-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="4.25" cy="3.75" r="1.75"/>
+              <circle cx="4.25" cy="12.25" r="1.75"/>
+              <circle cx="11.75" cy="5.25" r="1.75"/>
+              <path d="M4.25 5.5v5M11.75 7c0 2.4-1.8 3.2-7.5 3.4"/>
+            </svg>
+          </div>
+          <div class="pt-brand-meta">
+            <h1>
+              <span id="conn-badge">云效 Codeup</span>
+              <span id="status-pill" class="pt-status" data-state="idle">
+                <span id="status-dot" class="pt-status-dot"></span>
+                <span id="user-badge">未连接</span>
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        <div class="pt-header-actions">
+          <button id="btn-new-mr" class="pt-btn pt-btn-subtle" type="button" title="新建合并请求">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M8 3.2v9.6M3.2 8h9.6"/>
+            </svg>
+            <span>新建 MR</span>
+          </button>
+          <button id="btn-refresh" class="pt-icon-btn" type="button" title="刷新数据" aria-label="刷新数据">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.7h-2.7"/>
+            </svg>
+          </button>
+          <button id="btn-open-settings" class="pt-icon-btn" type="button" title="令牌与连接设置" aria-label="令牌与连接设置">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="2.2"/>
+              <path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.38-1.06-1.3-2.25-1.66.52a5.2 5.2 0 0 0-1.56-.9L9.6 1.75H7l-.38 1.66a5.2 5.2 0 0 0-1.56.9l-1.66-.52-1.3 2.25 1.38 1.06a5.2 5.2 0 0 0 0 1.8L2.1 9.96l1.3 2.25 1.66-.52c.48.38 1 .68 1.56.9L7 14.25h2.6l.38-1.66c.56-.22 1.08-.52 1.56-.9l1.66.52 1.3-2.25-1.38-1.06c.05-.3.08-.6.08-.9Z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Powertools Pill Tabs + Org Switcher Bar -->
+      <div class="pt-subbar">
+        <nav class="pt-tabs" role="tablist" aria-label="云效功能导航">
+          <button class="pt-tab" data-tab="pull-requests" role="tab" aria-current="false" type="button">
+            <span>MR</span>
+            <span id="tab-mr-count" class="pt-tab-badge">0</span>
+          </button>
+          <button class="pt-tab" data-tab="workitems" role="tab" aria-current="false" type="button">
+            <span>需求/任务</span>
+            <span id="tab-wi-count" class="pt-tab-badge">0</span>
+          </button>
+          <button class="pt-tab" data-tab="daily" role="tab" aria-current="false" type="button">
+            <span>日报</span>
+            <span id="tab-daily-count" class="pt-tab-badge">0</span>
+          </button>
+          <button class="pt-tab" data-tab="repositories" role="tab" aria-current="false" type="button">
+            <span>仓库</span>
+            <span id="tab-repo-count" class="pt-tab-badge">0</span>
+          </button>
+          <button class="pt-tab" data-tab="branches" role="tab" aria-current="false" type="button">
+            <span>分支</span>
+          </button>
+          <button class="pt-tab" data-tab="settings" role="tab" aria-current="false" type="button">
+            <span>配置</span>
+            <span id="tab-auth-dot" class="pt-tab-dot" hidden></span>
+          </button>
+        </nav>
+
+        <div id="org-bar" class="pt-org-wrap" hidden>
+          <select id="org-select" class="pt-field pt-org-select" aria-label="切换云效组织"></select>
+        </div>
+      </div>
+    </header>
+
+    <!-- Scrollable Powertools Content -->
+    <main id="pt-content" class="pt-content">
+      <div class="pt-body">
+        <!-- Toast -->
+        <div id="global-toast" class="pt-alert" role="status" hidden></div>
+
+        <!-- Local Workspace Codeup Context Banner -->
+        <div id="local-repo-banner" class="pt-context-chip-bar" hidden></div>
+
+        <!-- TAB 1: Pull Requests -->
+        <section id="view-pull-requests" class="pt-stack" hidden>
+          <div id="mr-list-pane" class="pt-stack">
+            <!-- Powertools Mini Metric Strip -->
+            <div id="mr-metrics" class="pt-metrics" hidden>
+              <div class="pt-card pt-metric">
+                <div class="pt-metric-label">
+                  <span class="pt-muted">当前列表 MR</span>
+                  <span class="pt-metric-dot opened"></span>
+                </div>
+                <div id="metric-mr-total" class="pt-value">0</div>
+              </div>
+              <div class="pt-card pt-metric">
+                <div class="pt-metric-label">
+                  <span class="pt-muted">组织仓库</span>
+                  <span class="pt-metric-dot primary"></span>
+                </div>
+                <div id="metric-repo-total" class="pt-value">0</div>
+              </div>
+              <div class="pt-card pt-metric">
+                <div class="pt-metric-label">
+                  <span class="pt-muted">存在冲突</span>
+                  <span class="pt-metric-dot conflict"></span>
+                </div>
+                <div id="metric-conflict-total" class="pt-value">0</div>
+              </div>
+            </div>
+
+            <!-- Filter Bar -->
+            <div class="pt-toolbar">
+              <div class="pt-price-mode" role="group" aria-label="MR 状态筛选">
+                <button class="pt-price-mode-btn" data-mr-state="opened" aria-pressed="true" type="button">开启中</button>
+                <button class="pt-price-mode-btn" data-mr-state="merged" aria-pressed="false" type="button">已合并</button>
+                <button class="pt-price-mode-btn" data-mr-state="closed" aria-pressed="false" type="button">已关闭</button>
+              </div>
+
+              <div class="pt-price-mode" role="group" aria-label="按本人筛选 MR">
+                <button class="pt-price-mode-btn" data-mr-scope="all" aria-pressed="true" type="button">全部</button>
+                <button class="pt-price-mode-btn" data-mr-scope="authored" aria-pressed="false" type="button">我创建的</button>
+                <button class="pt-price-mode-btn" data-mr-scope="reviewing" aria-pressed="false" type="button">待我评审</button>
+              </div>
+
+              <select id="mr-repo-filter" class="pt-field pt-repo-filter" aria-label="按仓库筛选">
+                <option value="">全部仓库</option>
+              </select>
+
+              <div class="pt-search">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="7.2" cy="7.2" r="4.8"/>
+                  <path d="m10.8 10.8 2.8 2.8"/>
+                </svg>
+                <input id="mr-search" type="search" placeholder="搜索 MR 标题、分支..." />
+              </div>
+            </div>
+
+            <!-- Powertools 12px Card Container for MR Rows -->
+            <section class="pt-card">
+              <div class="pt-card-head">
+                <h2 id="mr-card-heading">开启中的合并请求</h2>
+                <span id="mr-card-sub" class="pt-range-note">最近更新</span>
+              </div>
+              <div id="mr-list" class="pt-list-body"></div>
+              <div id="mr-pagination" class="pt-pagination" hidden></div>
+            </section>
+          </div>
+
+          <!-- In-Pane MR Detail View -->
+          <div id="mr-drawer" class="pt-stack" hidden>
+            <div class="pt-detail-top">
+              <button class="pt-btn pt-btn-ghost" type="button" data-close-drawer>
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10 3.5 5.5 8 10 12.5"/>
+                </svg>
+                <span>返回列表</span>
+              </button>
+              <div id="drawer-actions" class="pt-toolbar"></div>
+            </div>
+
+            <section class="pt-card">
+              <div id="drawer-title-wrap" class="pt-detail-header"></div>
+              <div id="drawer-stats-bar" class="pt-detail-stats" hidden></div>
+            </section>
+
+            <!-- MR Detail Powertools Pill Sub-Tabs -->
+            <div class="pt-detail-subbar">
+              <nav class="pt-tabs" role="tablist" aria-label="MR 详情视图切换">
+                <button class="pt-tab pt-detail-tab" data-detail-tab="overview" role="tab" aria-current="page" type="button">
+                  <span>概览与讨论</span>
+                  <span id="detail-comment-count" class="pt-tab-badge">0</span>
+                </button>
+                <button class="pt-tab pt-detail-tab" data-detail-tab="diffs" role="tab" aria-current="false" type="button">
+                  <span>文件变更</span>
+                  <span id="detail-file-count" class="pt-tab-badge">-</span>
+                </button>
+                <button class="pt-tab pt-detail-tab" data-detail-tab="commits" role="tab" aria-current="false" type="button">
+                  <span>提交记录</span>
+                  <span id="detail-commit-count" class="pt-tab-badge">-</span>
+                </button>
+              </nav>
+            </div>
+
+            <div id="drawer-tab-overview" class="pt-stack"></div>
+            <div id="drawer-tab-diffs" class="pt-stack" hidden></div>
+            <div id="drawer-tab-commits" class="pt-stack" hidden></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: Projex Requirements & Tasks -->
+        <section id="view-workitems" class="pt-stack" hidden>
+          <div id="wi-list-pane" class="pt-stack">
+            <div id="wi-metrics" class="pt-metrics" hidden>
+              <div class="pt-card pt-metric">
+                <div class="pt-metric-label">
+                  <span class="pt-muted">当前列表</span>
+                  <span class="pt-metric-dot primary"></span>
+                </div>
+                <div id="metric-wi-total" class="pt-value">0</div>
+              </div>
+              <div class="pt-card pt-metric">
+                <div class="pt-metric-label">
+                  <span class="pt-muted">进行中</span>
+                  <span class="pt-metric-dot progress"></span>
+                </div>
+                <div id="metric-wi-active" class="pt-value">0</div>
+              </div>
+              <div class="pt-card pt-metric">
+                <div class="pt-metric-label">
+                  <span class="pt-muted">已完成</span>
+                  <span class="pt-metric-dot opened"></span>
+                </div>
+                <div id="metric-wi-done" class="pt-value">0</div>
+              </div>
+            </div>
+
+            <div class="pt-toolbar">
+              <div class="pt-price-mode" role="group" aria-label="需求或任务切换">
+                <button class="pt-price-mode-btn" data-wi-category="Req" aria-pressed="true" type="button">需求</button>
+                <button class="pt-price-mode-btn" data-wi-category="Task" aria-pressed="false" type="button">任务</button>
+              </div>
+
+              <div class="pt-price-mode" role="group" aria-label="按本人筛选需求任务">
+                <button class="pt-price-mode-btn" data-wi-scope="all" aria-pressed="true" type="button">全部</button>
+                <button class="pt-price-mode-btn" data-wi-scope="assigned" aria-pressed="false" type="button">我负责的</button>
+                <button class="pt-price-mode-btn" data-wi-scope="created" aria-pressed="false" type="button">我创建的</button>
+              </div>
+
+              <select id="wi-project-select" class="pt-field pt-repo-filter" aria-label="选择云效项目">
+                <option value="">选择项目...</option>
+              </select>
+
+              <select id="wi-status-filter" class="pt-field pt-repo-filter" aria-label="按状态筛选">
+                <option value="">全部状态</option>
+                <option value="__active__">未完成</option>
+              </select>
+
+              <div class="pt-search">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="7.2" cy="7.2" r="4.8"/>
+                  <path d="m10.8 10.8 2.8 2.8"/>
+                </svg>
+                <input id="wi-search" type="search" placeholder="搜索需求/任务标题或编号..." />
+              </div>
+            </div>
+
+            <section class="pt-card">
+              <div class="pt-card-head">
+                <div class="pt-toolbar" style="gap:8px;">
+                  <h2 id="wi-card-heading">全部需求</h2>
+                  <span id="wi-card-sub" class="pt-range-note">最近更新</span>
+                </div>
+                <button id="btn-new-task" class="pt-btn pt-btn-sm pt-btn-subtle" type="button" title="在云效 Projex 新建任务">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <path d="M8 3.2v9.6M3.2 8h9.6"/>
+                  </svg>
+                  <span>新建任务</span>
+                </button>
+              </div>
+              <div id="wi-list" class="pt-list-body"></div>
+              <div id="wi-pagination" class="pt-pagination" hidden></div>
+            </section>
+          </div>
+
+          <!-- In-Pane Workitem Detail View -->
+          <div id="wi-drawer" class="pt-stack" hidden>
+            <div class="pt-detail-top">
+              <button class="pt-btn pt-btn-ghost" type="button" data-close-wi-drawer>
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10 3.5 5.5 8 10 12.5"/>
+                </svg>
+                <span>返回列表</span>
+              </button>
+              <div id="wi-drawer-actions" class="pt-toolbar"></div>
+            </div>
+
+            <section class="pt-card">
+              <div id="wi-drawer-title-wrap" class="pt-detail-header"></div>
+            </section>
+
+            <div id="wi-drawer-body" class="pt-stack"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2.5: Daily Reports (本人日报看板) -->
+        <section id="view-daily" class="pt-stack" hidden>
+          <!-- 3-Card Metric Strip -->
+          <div id="daily-metrics" class="pt-metrics">
+            <div class="pt-card pt-metric">
+              <div class="pt-metric-label">
+                <span id="daily-metric-today-label">今日日报</span>
+                <span id="daily-metric-today-dot" class="pt-metric-dot warn"></span>
+              </div>
+              <div id="daily-metric-today" class="pt-metric-value" style="font-size:17px;">-</div>
+            </div>
+            <div class="pt-card pt-metric">
+              <div class="pt-metric-label">
+                <span>空缺工作日</span>
+                <span id="daily-metric-missing-dot" class="pt-metric-dot warn"></span>
+              </div>
+              <div id="daily-metric-missing" class="pt-metric-value">0</div>
+            </div>
+            <div class="pt-card pt-metric">
+              <div class="pt-metric-label">
+                <span id="daily-metric-done-label">已写天数</span>
+                <span class="pt-metric-dot open"></span>
+              </div>
+              <div id="daily-metric-done" class="pt-metric-value">0</div>
+            </div>
+          </div>
+
+          <!-- Daily Toolbar -->
+          <div class="pt-toolbar" style="justify-content:space-between;">
+            <div class="pt-toolbar">
+              <div class="pt-price-mode" role="group" aria-label="日报统计时间范围">
+                <button class="pt-price-mode-btn" data-daily-range="month" aria-pressed="true" type="button">本月</button>
+                <button class="pt-price-mode-btn" data-daily-range="30d" aria-pressed="false" type="button">近 30 天</button>
+                <button class="pt-price-mode-btn" data-daily-range="prev-month" aria-pressed="false" type="button">上月</button>
+                <button class="pt-price-mode-btn" data-daily-range="year" aria-pressed="false" type="button">本年</button>
+                <button class="pt-price-mode-btn" data-daily-range="all" aria-pressed="false" type="button">全部历史</button>
+              </div>
+              <select id="daily-project-select" class="pt-field pt-repo-filter" aria-label="选择日报项目">
+                <option value="">选择项目...</option>
+              </select>
+              <button id="btn-daily-makeup" class="pt-btn pt-btn-sm" type="button" aria-pressed="false" title="开启后将国务院公布的周末调休上班日也计入工作日">含调休补班</button>
+            </div>
+            <button id="btn-daily-write-today" class="pt-btn pt-btn-primary pt-btn-sm" type="button">一键写今日日报</button>
+          </div>
+
+          <!-- Missing Daily Reports Card -->
+          <section class="pt-card">
+            <div class="pt-card-head">
+              <div class="pt-toolbar" style="gap:8px;">
+                <h2 id="daily-missing-heading">空缺日报</h2>
+                <span id="daily-missing-sub" class="pt-range-note">排除周六日及法定节假日</span>
+              </div>
+              <button id="btn-daily-fill-all" class="pt-btn pt-btn-sm pt-btn-subtle" type="button" hidden>一键补齐全部</button>
+            </div>
+            <div id="daily-missing-list" class="pt-list-body"></div>
+            <div id="daily-missing-pagination" class="pt-pagination" hidden></div>
+            <div id="daily-ignored-bar" class="pt-card-foot" hidden></div>
+          </section>
+
+          <!-- Written Daily Reports Card -->
+          <section class="pt-card">
+            <div class="pt-card-head">
+              <h2>本人已写日报</h2>
+              <span id="daily-written-sub" class="pt-range-note">0 条</span>
+            </div>
+            <div id="daily-written-list" class="pt-list-body"></div>
+            <div id="daily-written-pagination" class="pt-pagination" hidden></div>
+          </section>
+        </section>
+
+        <!-- TAB 3: Repositories -->
+        <section id="view-repositories" class="pt-stack" hidden>
+          <div class="pt-toolbar">
+            <div class="pt-price-mode" role="group" aria-label="仓库归属筛选">
+              <button class="pt-price-mode-btn" data-repo-scope="all" aria-pressed="true" type="button">全部</button>
+              <button class="pt-price-mode-btn" data-repo-scope="mine" aria-pressed="false" type="button">与我相关</button>
+            </div>
+            <div class="pt-search">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <circle cx="7.2" cy="7.2" r="4.8"/>
+                <path d="m10.8 10.8 2.8 2.8"/>
+              </svg>
+              <input id="repo-search" type="search" placeholder="搜索代码仓库名称或路径..." />
+            </div>
+          </div>
+          <section class="pt-card">
+            <div class="pt-card-head">
+              <h2 id="repo-card-heading">代码仓库</h2>
+              <span id="repo-card-sub" class="pt-range-note">按最近活跃排序</span>
+            </div>
+            <div id="repo-list" class="pt-list-body"></div>
+            <div id="repo-pagination" class="pt-pagination" hidden></div>
+          </section>
+        </section>
+
+        <!-- TAB 3: Branches -->
+        <section id="view-branches" class="pt-stack" hidden>
+          <div class="pt-toolbar">
+            <select id="branch-repo-select" class="pt-field pt-grow" aria-label="选择仓库查看分支">
+              <option value="">选择代码仓库...</option>
+            </select>
+            <div class="pt-search">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <circle cx="7.2" cy="7.2" r="4.8"/>
+                <path d="m10.8 10.8 2.8 2.8"/>
+              </svg>
+              <input id="branch-search" type="search" placeholder="过滤分支名..." />
+            </div>
+          </div>
+          <section class="pt-card">
+            <div class="pt-card-head">
+              <h2>分支列表</h2>
+              <span id="branch-card-sub" class="pt-range-note">可一键发起 MR</span>
+            </div>
+            <div id="branch-list" class="pt-list-body"></div>
+            <div id="branch-pagination" class="pt-pagination" hidden></div>
+          </section>
+        </section>
+
+        <!-- TAB 4: Powertools-style Flat Settings List -->
+        <section id="view-settings" class="pt-stack" hidden>
+          <form id="settings-form" class="pt-settings-form">
+            <!-- Token & Connection Rows -->
+            <div class="pt-set-list">
+              <div class="pt-set-row pt-set-row-col">
+                <div class="pt-set-row-head">
+                  <div class="pt-set-info">
+                    <div class="pt-set-title">个人访问令牌（YUNXIAO_ACCESS_TOKEN）</div>
+                    <div class="pt-set-desc">
+                      仅保存在本机 <code>~/.yunxiao-plugin.env</code>，不进入 AI 对话上下文；新建令牌请勾选<strong>组织管理只读</strong>、<strong>代码管理读写</strong>与<strong>项目协作只读/读写</strong>。
+                    </div>
+                  </div>
+                  <button id="btn-open-pat-console" class="pt-pill-btn" type="button">前往云效生成 ↗</button>
+                </div>
+                <div class="pt-input-row">
+                  <input id="cfg-token" class="pt-text-input pt-grow" type="password" autocomplete="off" placeholder="粘贴 pt- 开头的云效个人访问令牌..." />
+                  <button id="btn-toggle-token" class="pt-pill-btn" type="button">显示</button>
+                </div>
+                <div id="cfg-token-hint" class="pt-set-desc"></div>
+              </div>
+
+              <!-- Toolset Toggle Rows (1:1 Powertools Switch Style) -->
+              <label class="pt-set-row pt-set-row-toggle">
+                <div class="pt-set-info">
+                  <div class="pt-set-title">代码管理（Codeup）</div>
+                  <div class="pt-set-desc">默认开启。提供仓库、分支、合并请求（MR）、代码对比与评审评论能力。</div>
+                </div>
+                <span class="pt-switch">
+                  <input type="checkbox" name="toolset" value="code-management" role="switch" checked />
+                  <span class="pt-switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="pt-set-row pt-set-row-toggle">
+                <div class="pt-set-info">
+                  <div class="pt-set-title">组织管理</div>
+                  <div class="pt-set-desc">默认开启。用于识别当前账号、所属组织列表及自动映射本地仓库归属。</div>
+                </div>
+                <span class="pt-switch">
+                  <input type="checkbox" name="toolset" value="organization-management" role="switch" checked />
+                  <span class="pt-switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="pt-set-row pt-set-row-toggle">
+                <div class="pt-set-info">
+                  <div class="pt-set-title">项目协作（Projex）</div>
+                  <div class="pt-set-desc">默认开启。支持在面板与对话中查询和关联云效需求（Req）及任务（Task）。</div>
+                </div>
+                <span class="pt-switch">
+                  <input type="checkbox" name="toolset" value="project-management" role="switch" checked />
+                  <span class="pt-switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <!-- Collapsible Advanced Connection Options Row -->
+              <details class="pt-set-details">
+                <summary class="pt-set-row pt-set-summary">
+                  <div class="pt-set-info">
+                    <div class="pt-set-title">高级连接选项</div>
+                    <div class="pt-set-desc">配置 Region 站 OpenAPI 端点、默认组织 ID 与自定义企业 Codeup 域名。</div>
+                  </div>
+                  <svg class="pt-set-chev" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m4.2 6.2 3.8 3.8 3.8-3.8"/>
+                  </svg>
+                </summary>
+                <div class="pt-set-details-body">
+                  <div class="pt-form-field">
+                    <label for="cfg-api-base">OpenAPI 端点（YUNXIAO_API_BASE）</label>
+                    <input id="cfg-api-base" class="pt-text-input" type="url" placeholder="https://openapi-rdc.aliyuncs.com" />
+                  </div>
+                  <div class="pt-form-field">
+                    <label for="cfg-org-id">默认组织 ID（YUNXIAO_ORG_ID，可选）</label>
+                    <input id="cfg-org-id" class="pt-text-input" type="text" placeholder="留空则自动识别" />
+                  </div>
+                  <div class="pt-form-field">
+                    <label for="cfg-hosts">自定义企业域名（CODEUP_HOSTS，可选）</label>
+                    <input id="cfg-hosts" class="pt-text-input" type="text" placeholder="codeup.corp.internal" />
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="pt-set-actions">
+              <div class="pt-toolbar">
+                <button id="btn-save-config" class="pt-btn pt-btn-primary" type="submit">验证并保存</button>
+                <button id="btn-test-config" class="pt-pill-btn" type="button">仅测试连接</button>
+              </div>
+              <button id="btn-clear-token" class="pt-btn pt-btn-danger" type="button" hidden>清除已保存令牌</button>
+            </div>
+
+            <div id="settings-feedback" class="pt-inline-status" hidden></div>
+          </form>
+        </section>
+      </div>
+    </main>
+
+    <!-- Native <dialog> Create MR Modal (Powertools Popover / Modal Design) -->
+    <dialog id="create-mr-modal" class="pt-dialog" aria-label="新建 Codeup 合并请求">
+      <div class="pt-dialog-head">
+        <div class="pt-dialog-head-left">
+          <div class="pt-heading-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="4.25" cy="3.75" r="1.75"/>
+              <circle cx="4.25" cy="12.25" r="1.75"/>
+              <circle cx="11.75" cy="5.25" r="1.75"/>
+              <path d="M4.25 5.5v5M11.75 7c0 2.4-1.8 3.2-7.5 3.4"/>
+            </svg>
+          </div>
+          <div>
+            <div class="pt-dialog-title">新建合并请求</div>
+            <div class="pt-dialog-sub">选择目标仓库与源/目标分支后提交至云效 Codeup</div>
+          </div>
+        </div>
+        <button class="pt-dialog-close" type="button" data-close-modal title="关闭" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+
+      <form id="create-mr-form" class="pt-dialog-form">
+        <div class="pt-dialog-body">
+          <!-- Repo & Branch Flow Sub-Card -->
+          <div class="pt-dialog-section">
+            <div class="pt-form-field">
+              <label for="new-mr-repo">目标仓库</label>
+              <select id="new-mr-repo" class="pt-field pt-full" required></select>
+            </div>
+            <div class="pt-branch-grid">
+              <div class="pt-form-field">
+                <label for="new-mr-source">源分支</label>
+                <select id="new-mr-source" class="pt-field pt-full" required></select>
+              </div>
+              <span class="pt-branch-arrow-pill" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/>
+                </svg>
+              </span>
+              <div class="pt-form-field">
+                <label for="new-mr-target">目标分支</label>
+                <select id="new-mr-target" class="pt-field pt-full" required></select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Title + Quick Prefix Chips -->
+          <div class="pt-form-field">
+            <div class="pt-row">
+              <label for="new-mr-title">MR 标题</label>
+              <div class="pt-prefix-chips" role="group" aria-label="快捷标题前缀">
+                <button class="pt-prefix-chip" type="button" data-title-prefix="feat: ">feat</button>
+                <button class="pt-prefix-chip" type="button" data-title-prefix="fix: ">fix</button>
+                <button class="pt-prefix-chip" type="button" data-title-prefix="refactor: ">refactor</button>
+                <button class="pt-prefix-chip" type="button" data-title-prefix="chore: ">chore</button>
+              </div>
+            </div>
+            <input id="new-mr-title" class="pt-text-input" type="text" required placeholder="例如：feat(order): 支持导出超时自动重试" />
+          </div>
+
+          <!-- Linked Workitems (Optional, via CreateChangeRequest workItemIds) -->
+          <div class="pt-form-field">
+            <div class="pt-row">
+              <div class="pt-toolbar" style="gap:8px;">
+                <label for="new-mr-workitem-picker">关联需求/任务（可选）</label>
+                <div class="pt-price-mode pt-mini-switch" role="group" aria-label="选择需求或任务">
+                  <button class="pt-price-mode-btn" type="button" data-new-mr-wi-cat="Req" aria-pressed="true">需求</button>
+                  <button class="pt-price-mode-btn" type="button" data-new-mr-wi-cat="Task" aria-pressed="false">任务</button>
+                </div>
+              </div>
+              <span id="new-mr-wi-count" class="pt-range-note"></span>
+            </div>
+            <select id="new-mr-workitem-picker" class="pt-field pt-full" aria-label="选择要关联的需求或任务">
+              <option value="">搜索并添加关联需求/任务...</option>
+            </select>
+            <div id="new-mr-linked-chips" class="pt-linked-chips" hidden></div>
+          </div>
+
+          <!-- Description with Edit / Preview Switcher -->
+          <div class="pt-form-field">
+            <div class="pt-row">
+              <div class="pt-toolbar" style="gap:8px;">
+                <label for="new-mr-desc">变更描述</label>
+                <div class="pt-price-mode pt-mini-switch" role="group" aria-label="描述编辑或预览">
+                  <button class="pt-price-mode-btn" type="button" data-desc-mode="edit" aria-pressed="true">编辑</button>
+                  <button class="pt-price-mode-btn" type="button" data-desc-mode="preview" aria-pressed="false">预览</button>
+                </div>
+              </div>
+              <button id="btn-fill-template" class="pt-prefix-chip" type="button">插入模板</button>
+            </div>
+            <textarea id="new-mr-desc" class="pt-textarea" rows="5" placeholder="简述变更背景、核心修改与验证方式（支持 Markdown）..."></textarea>
+            <div id="new-mr-desc-preview" class="pt-desc-preview pt-prose-box" hidden></div>
+          </div>
+
+          <div id="create-mr-error" class="pt-alert is-error" hidden></div>
+        </div>
+
+        <div class="pt-dialog-footer">
+          <div class="pt-dialog-footer-left">
+            <button id="btn-ai-draft-mr" class="pt-btn pt-btn-sm" type="button" hidden>
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 2.2 9.4 6.1 13.3 7.5 9.4 8.9 8 12.8 6.6 8.9 2.7 7.5 6.6 6.1 8 2.2Z"/>
+              </svg>
+              <span>AI 起草</span>
+            </button>
+          </div>
+          <div class="pt-dialog-actions">
+            <button class="pt-btn pt-btn-ghost" type="button" data-close-modal>取消</button>
+            <button id="btn-submit-mr" class="pt-btn pt-btn-primary" type="submit">创建合并请求</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Native <dialog> Create Projex Task Modal (Powertools Design) -->
+    <dialog id="create-task-modal" class="pt-dialog" aria-label="新建云效任务">
+      <div class="pt-dialog-head">
+        <div class="pt-dialog-head-left">
+          <div class="pt-heading-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/>
+              <path d="M5.5 8.1 7.2 9.8 10.6 6.3"/>
+            </svg>
+          </div>
+          <div>
+            <div id="create-task-modal-title" class="pt-dialog-title">新建任务</div>
+            <div class="pt-dialog-sub">选择项目、负责人与计划时间后创建至云效 Projex</div>
+          </div>
+        </div>
+        <button class="pt-dialog-close" type="button" data-close-task-modal title="关闭" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+
+      <form id="create-task-form" class="pt-dialog-form">
+        <div class="pt-dialog-body">
+          <!-- Project, Type, Assignee & Parent -->
+          <div class="pt-dialog-section">
+            <div class="pt-grid-2">
+              <div class="pt-form-field">
+                <label for="new-task-project">所属项目 <span class="pt-req-star">*</span></label>
+                <select id="new-task-project" class="pt-field pt-full" required></select>
+              </div>
+              <div class="pt-form-field">
+                <label for="new-task-assignee">负责人 <span class="pt-req-star">*</span></label>
+                <select id="new-task-assignee" class="pt-field pt-full" required></select>
+              </div>
+            </div>
+
+            <div id="new-task-type-wrap" class="pt-form-field" hidden>
+              <label for="new-task-type">任务类型 <span class="pt-req-star">*</span></label>
+              <select id="new-task-type" class="pt-field pt-full"></select>
+            </div>
+
+            <div id="new-task-status-wrap" class="pt-form-field" hidden>
+              <label for="new-task-status">当前状态</label>
+              <select id="new-task-status" class="pt-field pt-full" aria-label="选择任务状态"></select>
+            </div>
+
+            <div id="new-task-parent-wrap" class="pt-form-field">
+              <label for="new-task-parent">关联父需求（可选）</label>
+              <select id="new-task-parent" class="pt-field pt-full" aria-label="选择父需求">
+                <option value="">不关联父需求</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Task Subject -->
+          <div class="pt-form-field">
+            <label for="new-task-subject">任务标题 <span class="pt-req-star">*</span></label>
+            <input id="new-task-subject" class="pt-text-input" type="text" required placeholder="例如：优化订单导出接口超时重试逻辑" />
+          </div>
+
+          <!-- Priority, Plan Dates, Estimated Hours & Sprint -->
+          <div id="new-task-meta-section" class="pt-dialog-section">
+            <div id="new-task-priority-wrap" class="pt-form-field">
+              <div class="pt-row">
+                <label>优先级 <span id="new-task-priority-req" class="pt-req-star">*</span></label>
+              </div>
+              <div id="new-task-priority-group" class="pt-price-mode" role="group" aria-label="选择任务优先级"></div>
+            </div>
+
+            <div id="new-task-dates-wrap" class="pt-form-field">
+              <div class="pt-row">
+                <label>计划排期 <span id="new-task-dates-req" class="pt-req-star">*</span></label>
+                <div class="pt-prefix-chips" role="group" aria-label="快捷排期">
+                  <button class="pt-prefix-chip" type="button" data-task-days="0">今天</button>
+                  <button class="pt-prefix-chip" type="button" data-task-days="1">+1天</button>
+                  <button class="pt-prefix-chip" type="button" data-task-days="3">+3天</button>
+                  <button class="pt-prefix-chip" type="button" data-task-days="7">+1周</button>
+                </div>
+              </div>
+              <div class="pt-grid-2">
+                <div class="pt-form-field">
+                  <label for="new-task-start" style="font-size:11px;color:var(--pt-muted);">计划开始时间</label>
+                  <input id="new-task-start" class="pt-text-input pt-date-input" type="date" />
+                </div>
+                <div class="pt-form-field">
+                  <label for="new-task-end" style="font-size:11px;color:var(--pt-muted);">计划完成时间</label>
+                  <input id="new-task-end" class="pt-text-input pt-date-input" type="date" />
+                </div>
+              </div>
+            </div>
+
+            <div class="pt-grid-2">
+              <div id="new-task-hours-wrap" class="pt-form-field">
+                <label for="new-task-hours">预计工时（小时，可选）</label>
+                <input id="new-task-hours" class="pt-text-input" type="number" min="0" step="0.5" placeholder="例如：4" />
+              </div>
+              <div id="new-task-sprint-wrap" class="pt-form-field" hidden>
+                <label for="new-task-sprint">所属迭代（可选）</label>
+                <select id="new-task-sprint" class="pt-field pt-full">
+                  <option value="">暂不指定迭代</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Task Description -->
+          <div class="pt-form-field">
+            <div class="pt-row">
+              <div class="pt-toolbar" style="gap:8px;">
+                <label for="new-task-desc">任务描述（可选）</label>
+                <div class="pt-price-mode pt-mini-switch" role="group" aria-label="任务描述编辑或预览">
+                  <button class="pt-price-mode-btn" type="button" data-task-desc-mode="edit" aria-pressed="true">编辑</button>
+                  <button class="pt-price-mode-btn" type="button" data-task-desc-mode="preview" aria-pressed="false">预览</button>
+                </div>
+              </div>
+            </div>
+            <textarea id="new-task-desc" class="pt-textarea" rows="4" placeholder="补充实现要点、验收标准或关联背景（支持 Markdown）..."></textarea>
+            <div id="new-task-desc-preview" class="pt-desc-preview pt-prose-box" hidden></div>
+          </div>
+
+          <div id="create-task-error" class="pt-alert is-error" hidden></div>
+        </div>
+
+        <div class="pt-dialog-footer">
+          <div class="pt-dialog-footer-left"></div>
+          <div class="pt-dialog-actions">
+            <button class="pt-btn pt-btn-ghost" type="button" data-close-task-modal>取消</button>
+            <button id="btn-submit-task" class="pt-btn pt-btn-primary" type="submit">创建任务</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+  </div>
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>

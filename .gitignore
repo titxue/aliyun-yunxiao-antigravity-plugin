@@ -1,0 +1,16 @@
+# Local secrets & overrides
+.env
+.env.local
+*.env
+config.local.json
+
+# Node & logs
+node_modules/
+npm-debug.log*
+*.log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
