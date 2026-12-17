@@ -297,6 +297,8 @@ app.api('/api/yunxiao_app_create_daily_report', async (data = {}) => {
 const watchedBackendFiles = [
   __filename,
   path.join(__dirname, 'sidebar.mjs'),
+  path.join(__dirname, 'conversation-ui.mjs'),
+  path.join(__dirname, 'conversation-mrs.mjs'),
   path.join(pluginRoot, 'sidecars', 'workbench', 'yunxiao-client.mjs'),
 ];
 const initialBackendMtimes = new Map(

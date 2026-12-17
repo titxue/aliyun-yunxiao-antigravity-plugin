@@ -16,6 +16,7 @@ import {
 } from '../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import { maskToken, stripRichTextToPlain } from '../sidecars/workbench/yunxiao-client.mjs';
 import { evaluateGitPushSafety } from './git-safety-hook.mjs';
+import { matchRequests } from '../sidecars/codeup/conversation-mrs.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -113,6 +114,27 @@ async function runMcpSession(command, args, stepsFn) {
 
 async function main() {
   console.log('Running aliyun-yunxiao plugin verification (Phase 1 + Phase 2)...\n');
+
+  await check('conversation MRs respect repository, branch, session time and open priority', () => {
+    const workspace = { host: 'codeup.aliyun.com', path: 'org/team/app', branch: 'feat/a', created: 10 };
+    const bindings = new Map([
+      ['first', [workspace]],
+      ['worktree', [{ ...workspace, branch: 'feat/b' }]],
+      ['unrelated', [{ ...workspace, path: 'org/other/app' }]],
+    ]);
+    const request = { ...workspace, updated: 20, state: 'merged', url: 'merged' };
+    const result = matchRequests(bindings, [
+      request,
+      { ...request, state: 'closed', updated: 5, url: 'old' },
+      { ...request, state: 'closed', branch: 'feat/b', url: 'closed' },
+      { ...request, state: 'opened', updated: 5, url: 'open' },
+      { ...request, host: 'other.example', url: 'other' },
+      request,
+    ]);
+    assert.deepEqual(result.first.map(mr => mr.url), ['open', 'merged']);
+    assert.deepEqual(result.worktree.map(mr => mr.url), ['closed']);
+    assert.equal(result.unrelated, undefined);
+  });
 
   await check('plugin.json parses cleanly and uses only supported top-level fields', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf8'));

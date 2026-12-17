@@ -21991,6 +21991,7 @@ function normalizeChangeRequest(raw, orgId = "") {
     id: String(raw.id || localId),
     localId,
     projectId,
+    sourceProjectId: String(raw.sourceProjectId || ""),
     organizationId: String(raw.organizationId || orgId),
     repoName: String(
       raw.targetProjectPathWithNamespace || raw.projectName || raw.repositoryName || raw.targetProjectName || raw.pathWithNamespace || (projectId ? `Repo #${projectId}` : "")

@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { mountConversationMrs } from './conversation-ui.mjs';
+import { conversationMrs } from './conversation-mrs.mjs';
 
 function portFile() {
   const { APPDATA, XDG_CONFIG_HOME, ANTIGRAVITY_USER_DATA_DIR, ANTIGRAVITY_CDP_PORT_FILE } = process.env;
@@ -11,7 +13,7 @@ function portFile() {
   return join(ANTIGRAVITY_USER_DATA_DIR || join(base, 'Antigravity'), 'DevToolsActivePort');
 }
 
-// Serialized into the Electron renderer. Only the public logo crosses the boundary.
+// Serialized into the Electron renderer.
 function mountSidebar(logo) {
   if (!window.electronNative || window !== window.top) return false;
   const nav = document.querySelector('[data-testid="sidebar-navigation-items"]');
@@ -69,11 +71,11 @@ function evaluate(endpoint, expression) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(endpoint);
     const timer = setTimeout(() => finish(new Error('CDP timeout')), 3000);
-    function finish(error) {
+    function finish(error, value) {
       clearTimeout(timer);
       socket.close();
       if (error) reject(error);
-      else resolve();
+      else resolve(value);
     }
     socket.onopen = () => socket.send(JSON.stringify({
       id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true },
@@ -82,7 +84,7 @@ function evaluate(endpoint, expression) {
     socket.onmessage = event => {
       try {
         const reply = JSON.parse(event.data);
-        if (reply.id === 1) finish(reply.error || reply.result?.exceptionDetails);
+        if (reply.id === 1) finish(reply.error || reply.result?.exceptionDetails, reply.result?.result?.value);
       } catch (error) {
         finish(error);
       }
@@ -90,6 +92,15 @@ function evaluate(endpoint, expression) {
   });
 }
 
+async function syncMrs(windows) {
+  const matches = await conversationMrs(windows.flatMap(win => win.sessions));
+  await Promise.all(windows.map(({ endpoint, sessions }) => {
+    const visible = Object.fromEntries(sessions.map(([id]) => [id, matches[id]]));
+    return evaluate(endpoint, 'window.__yunxiaoMrs?.update(' + JSON.stringify(visible) + ')');
+  }));
+}
+
+let syncing;
 export async function refreshSidebar() {
   const port = Number((await readFile(portFile(), 'utf8')).split('\n')[0]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return;
@@ -103,18 +114,28 @@ export async function refreshSidebar() {
   if (!targets.length) return;
   const svg = await readFile(new URL('../../assets/logo.svg', import.meta.url), 'base64');
   const expression = '(' + mountSidebar + ')("data:image/svg+xml;base64,' + svg + '")';
-  await Promise.all(targets.map(target => evaluate('ws://' + host + '/devtools/page/' + target.id, expression)));
+  const windows = await Promise.all(targets.map(async target => {
+    const endpoint = 'ws://' + host + '/devtools/page/' + target.id;
+    const sessions = await evaluate(endpoint, expression + ';(' + mountConversationMrs + ')()');
+    return { endpoint, sessions };
+  }));
+  // Keep refreshing the sidebar lease during slow API calls.
+  if (!syncing) {
+    syncing = syncMrs(windows.filter(win => Array.isArray(win.sessions)))
+      .finally(() => { syncing = undefined; });
+    await syncing;
+  }
 }
 
 export function startSidebar() {
   if (process.env.YUNXIAO_SIDEBAR === '0' || typeof WebSocket === 'undefined') return;
   async function tick() {
+    setTimeout(tick, 4000).unref();
     try {
       await refreshSidebar();
     } catch (error) {
       if (process.env.YUNXIAO_SIDEBAR_DEBUG) console.error('[yunxiao-sidebar]', error.message);
     }
-    setTimeout(tick, 4000).unref();
   }
   void tick();
 }
