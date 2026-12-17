@@ -7,8 +7,17 @@ TARGET_DIR="${HOME}/.gemini/config/plugins/aliyun-yunxiao"
 ENV_FILE="${HOME}/.yunxiao-plugin.env"
 
 TOKEN="${YUNXIAO_ACCESS_TOKEN:-}"
-TOOLSETS="${DEVOPS_TOOLSETS:-code-management,organization-management}"
+TOOLSETS="${DEVOPS_TOOLSETS:-code-management,organization-management,project-management}"
 CODEUP_HOSTS_VAL="${CODEUP_HOSTS:-}"
+SKIP_TOKEN_PROMPT="${SKIP_TOKEN_PROMPT:-0}"
+
+for arg in "$@"; do
+  case "${arg}" in
+    --skip-token-prompt)
+      SKIP_TOKEN_PROMPT=1
+      ;;
+  esac
+done
 
 echo "[aliyun-yunxiao] Installing plugin from ${REPO_ROOT} -> ${TARGET_DIR}"
 
@@ -35,7 +44,7 @@ done
 chmod +x "${TARGET_DIR}/scripts/"*.sh "${TARGET_DIR}/scripts/"*.mjs \
   "${TARGET_DIR}/skills/yunxiao-codeup-context/scripts/"*.mjs 2>/dev/null || true
 
-if [ -z "${TOKEN}" ] && [ ! -f "${ENV_FILE}" ]; then
+if [ "${SKIP_TOKEN_PROMPT}" != "1" ] && [ -z "${TOKEN}" ] && [ ! -f "${ENV_FILE}" ]; then
   echo ""
   read -r -p "请输入阿里云效个人访问令牌 YUNXIAO_ACCESS_TOKEN（留空可稍后手动写入 ${ENV_FILE}）: " INPUT_TOKEN || true
   TOKEN="${INPUT_TOKEN:-}"

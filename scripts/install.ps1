@@ -10,7 +10,7 @@
 #>
 param(
   [string]$Token = "",
-  [string]$Toolsets = "code-management,organization-management",
+  [string]$Toolsets = "code-management,organization-management,project-management",
   [string]$CodeupHosts = "",
   [switch]$SkipTokenPrompt
 )
