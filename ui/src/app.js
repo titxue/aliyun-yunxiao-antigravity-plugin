@@ -89,7 +89,7 @@ const state = {
 };
 
 const isSidecarRuntime = typeof window !== 'undefined' && Boolean(window.sidecar);
-const app = isSidecarRuntime ? null : new App({ name: 'aliyun-yunxiao-workbench', version: '0.2.0' }, {});
+const app = isSidecarRuntime ? null : new App({ name: 'aliyun-yunxiao-workbench', version: '1.0.0' }, {});
 
 const $ = (id) => document.getElementById(id);
 

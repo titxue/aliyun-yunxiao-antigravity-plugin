@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="64" height="64" alt="阿里云效 Antigravity 插件 Logo" />
   <h1>阿里云效（Yunxiao）深度集成插件 for Antigravity</h1>
   <p><strong>Codeup 代码管理 · Projex 需求/任务协作 · 本人日报一键补写 · AI 智能 Review &amp; 开发</strong></p>
-  <p>v0.2.0 | MIT License | Node.js &ge; 20 | Windows / macOS / Linux | 零依赖构建产物，克隆即装</p>
+  <p>v1.0.0 | MIT License | Node.js &ge; 20 | Windows / macOS / Linux | 零依赖构建产物，克隆即装</p>
   <p>
     <a href="#-ai-agent-一键安装推荐">AI Agent 一键安装</a> ·
     <a href="#核心特性">核心特性</a> ·
@@ -21,24 +21,13 @@
 
 ## 🤖 AI Agent 一键安装（推荐）
 
-将下方提示词直接复制发送给 Antigravity（支持首次安装与后续拉取更新，Windows / macOS / Linux 通用）：
+复制下面这句话发给 Antigravity 即可自动完成安装或升级：
 
 ```text
-请帮我安装或更新阿里云效 Antigravity 插件（aliyun-yunxiao）：
-
-1. 仓库地址：https://github.com/titxue/aliyun-yunxiao-antigravity-plugin.git
-2. 先检查本机 Node.js（需 >= 20）和 Git 是否可用。
-3. 将仓库克隆到本地目录（如 ~/.gemini/antigravity/scratch/aliyun-yunxiao-plugin；如果目录已存在则执行 git pull 拉取最新代码）。
-4. 使用非交互模式执行对应平台的安装脚本（跳过命令行令牌输入）：
-   - Windows (PowerShell): powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SkipTokenPrompt
-   - macOS / Linux: bash ./scripts/install.sh --skip-token-prompt
-5. 在仓库目录运行 npm run verify，确认 13 项校验全部通过（若未安装 devDependencies，可跳过或仅校验安装目录文件完整）。
-6. 严禁在对话中向我索要或打印 YUNXIAO_ACCESS_TOKEN。安装完成后告诉我结果，并提供以下两个链接引导我在界面中完成启用和图形化令牌配置：
-   - 插件管理页：[aliyun-yunxiao](customization://aliyun-yunxiao)
-   - 右侧工作台：[云效 Codeup](sidecar://aliyun-yunxiao/codeup/)
+帮我安装或更新 https://github.com/titxue/aliyun-yunxiao-antigravity-plugin 这个 Antigravity 插件：拉取最新代码后按 README 以非交互模式执行安装脚本，装完给我插件入口和「云效 Codeup」工作台链接（不要向我索要令牌）。
 ```
 
-> **提示**：安装完成后，首次加载若右侧插件菜单未立即出现，重启一次 Antigravity 即可。
+> **提示**：首次安装完成后若右侧插件菜单未立即出现，重启一次 Antigravity 即可。
 
 ---
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.0] - 2026-12-17
+
+### Released
+- First public open-source release (`MIT License`) of the Alibaba Cloud Yunxiao (`Codeup` + `Projex`) deep-integration plugin for Antigravity.
+- **Native Sidecar + MCP App Dual-Runtime Workbench** with Powertools styling, WCAG AA+ light/dark themes, graphical PAT setup (`~/.yunxiao-plugin.env`, never exposed to LLM context), and local hot-reload.
+- **Codeup MR, Repositories & Branches**: Server-side pagination (`x-page`/`x-total`/`x-total-pages`), in-pane MR detail + unified Diff viewer, one-click AI Review & single-file review, Create MR dialog with workitem linking, and branch-to-MR creation.
+- **Projex Requirements & Tasks**: Project switcher, server-side pagination, bidirectional MR ↔ Workitem traceability (`关联代码` & `关联需求/任务`), Create/Edit Task modals, one-click workflow status switching, and `AI 开始开发` integration.
+- **Personal Daily Report Dashboard (`日报`)**: Automatic multi-page full sync of assigned tasks, 2025–2027 Chinese statutory holidays + optional make-up workdays, 5 ranges (`本月` / `近 30 天` / `上月` / `本年` / `全部历史`), leave-day ignore list, one-click Today/backfill writing, and pagination on both Missing and Written cards.
+- **Cross-Platform Non-Interactive Installers & AI Agent Prompt**: `scripts/install.ps1 -SkipTokenPrompt` and `scripts/install.sh --skip-token-prompt` with pre-built zero-dependency bundles and 13 automated checks (`npm run verify`).
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
