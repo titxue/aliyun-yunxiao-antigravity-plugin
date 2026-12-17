@@ -1112,11 +1112,13 @@ function renderMrList() {
             </div>
             <div class="pt-row-sub">
               <span class="pt-chip-tag" title="${escapeHtml(repoDisp.fullPath)}">${escapeHtml(repoDisp.shortName)}</span>
-              <span class="pt-branch-tag" title="${escapeHtml(mr.sourceBranch)}">${escapeHtml(mr.sourceBranch)}</span>
-              <span>→</span>
-              <span class="pt-branch-tag" title="${escapeHtml(mr.targetBranch)}">${escapeHtml(mr.targetBranch)}</span>
-              ${mr.authorName ? `<span>· ${escapeHtml(mr.authorName)}</span>` : ''}
-              ${mr.updatedAt ? `<span>· ${escapeHtml(formatRelativeTime(mr.updatedAt))}</span>` : ''}
+              <span class="mr-branches">
+                <span class="pt-branch-tag" title="${escapeHtml(mr.sourceBranch)}">${escapeHtml(mr.sourceBranch)}</span>
+                <span>→</span>
+                <span class="pt-branch-tag" title="${escapeHtml(mr.targetBranch)}">${escapeHtml(mr.targetBranch)}</span>
+              </span>
+              ${mr.authorName ? `<span class="mr-author">${escapeHtml(mr.authorName)}</span>` : ''}
+              ${mr.updatedAt ? `<span class="mr-updated">${escapeHtml(formatRelativeTime(mr.updatedAt))}</span>` : ''}
               ${mr.hasConflict ? `<span class="pt-pill pt-pill-closed">存在冲突</span>` : ''}
             </div>
           </div>
