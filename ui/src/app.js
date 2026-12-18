@@ -750,7 +750,11 @@ async function init() {
       updateModelContext: Boolean(window.sidecar?.ui?.addArtifactComment),
     };
 
-    const loadWithWorkspaces = async (workspaceUris = []) => {
+    let lastWorkspaceKey = '';
+    const loadWithWorkspaces = async (workspaceUris = [], { workspaceOnly = false } = {}) => {
+      const nextKey = Array.isArray(workspaceUris) ? [...workspaceUris].sort().join('|') : '';
+      if (workspaceOnly && nextKey === lastWorkspaceKey) return;
+      lastWorkspaceKey = nextKey;
       try {
         const bootstrap = await callTool('yunxiao_app_get_state', { workspaceUris });
         if (bootstrap?.uiVersion) {
@@ -760,10 +764,24 @@ async function init() {
           }
           state.bootUiVersion = bootstrap.uiVersion;
         }
+        // When switching conversations within the same org, only update the workspace banner
+        // without resetting active tab, open detail drawers, pagination, or refetching all lists.
+        if (
+          workspaceOnly &&
+          state.user &&
+          state.selectedOrgId &&
+          (!bootstrap?.selectedOrgId || bootstrap.selectedOrgId === state.selectedOrgId)
+        ) {
+          state.localRepo = bootstrap?.localRepo || null;
+          renderHeader();
+          return;
+        }
         await hydrateFromBootstrap(bootstrap);
       } catch (err) {
-        showErrorNotice(`初始化失败：${err.message}`);
-        setActiveTab('settings');
+        if (!workspaceOnly) {
+          showErrorNotice(`初始化失败：${err.message}`);
+          setActiveTab('settings');
+        }
       }
     };
 
@@ -771,10 +789,10 @@ async function init() {
       window.sidecar.getWorkspaceUris().catch(() => []),
       new Promise((resolve) => setTimeout(() => resolve([]), 1200)),
     ]);
-    await loadWithWorkspaces(initialUris);
+    await loadWithWorkspaces(initialUris, { workspaceOnly: false });
 
     window.sidecar.onWorkspaceChange?.((nextUris) => {
-      void loadWithWorkspaces(nextUris);
+      void loadWithWorkspaces(nextUris, { workspaceOnly: true });
     });
 
     // Hot-reload watcher: auto-reloads iframe whenever sidecar.html is rebuilt & installed
@@ -820,10 +838,6 @@ async function init() {
     }
   }
 }
-
-init().catch((err) => {
-  showErrorNotice(`启动异常：${err.message}`);
-});
 
 init().catch((err) => {
   showErrorNotice(`启动异常：${err.message}`);
