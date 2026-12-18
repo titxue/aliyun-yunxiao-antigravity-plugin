@@ -111,6 +111,13 @@ export async function openExternal(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+export async function startReviewConversation(message, title) {
+  if (typeof window.sidecar?.agent?.startConversation !== 'function') {
+    throw new Error('当前视图不支持新建会话，请在右侧云效面板中打开。');
+  }
+  await window.sidecar.agent.startConversation(message, title);
+}
+
 export async function sendAgentMessage(text) {
   if (isSidecarRuntime) {
     if (!window.sidecar?.agent?.sendMessage) {

@@ -779,7 +779,8 @@ async function init() {
 
     state.capabilities = {
       openLinks: true,
-      message: Boolean(window.sidecar?.conversationId),
+      newConversation: typeof window.sidecar?.agent?.startConversation === 'function',
+      message: Boolean(window.sidecar?.conversationId && window.sidecar?.agent?.sendMessage),
       updateModelContext: Boolean(window.sidecar?.ui?.addArtifactComment),
     };
 

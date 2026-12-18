@@ -1825,13 +1825,27 @@ button.pt-pill-info:hover { filter: brightness(1.12); }
   color: var(--pt-fg);
   word-break: break-all;
 }
-.pt-group-actions {
+.joint-review {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
   flex: none;
 }
+.joint-review:has(.joint-toggle) > .pt-btn:first-child {
+  border-radius: 999px 0 0 999px;
+  padding-right: 8px;
+}
+.joint-review .joint-toggle {
+  border-radius: 0 999px 999px 0;
+  border-left: 0;
+  padding: 0 7px;
+}
+.joint-menu.pt-dd-menu {
+  inset: auto;
+  margin: 0;
+  overflow-y: auto;
+  min-width: min(180px, calc(100vw - 16px));
+}
+.joint-menu:not(:popover-open) { display: none; }
 .pt-release-bar {
   display: flex;
   align-items: center;

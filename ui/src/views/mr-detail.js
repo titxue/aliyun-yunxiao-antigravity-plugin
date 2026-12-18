@@ -17,11 +17,11 @@ import {
   wiCategoryIconSvg,
 } from '../core/utils.js';
 import {
-  attachJointGroupContext,
+  bindJointReview,
   isGroupableBranch,
   renderReleaseBarHtml,
   renderReleaseStatusPill,
-  triggerJointAiReview,
+  jointReviewHtml,
 } from './mr.js';
 
 import { closeActivePtMenu, enhancePtSelect, getActivePtMenu, refreshPtSelect } from '../components/select.js';
@@ -563,8 +563,7 @@ export async function openMrDrawer(mr, loadedDetail) {
         </div>
         <div class="pt-toolbar" style="gap:6px;">
           <button id="btn-sib-refresh" class="pt-btn pt-btn-sm pt-btn-ghost" type="button" title="强制重新扫描同分支各仓库最新合并状态">刷新</button>
-          ${canMessage ? `<button id="btn-sib-joint-review" class="pt-btn pt-btn-sm pt-btn-subtle" type="button">联合 AI Review (${allItems.length} 仓)</button>` : ''}
-          ${canUpdateCtx ? `<button id="btn-sib-attach-all" class="pt-btn pt-btn-sm pt-btn-ghost" type="button">全部附加</button>` : ''}
+          ${jointReviewHtml('siblings', allItems.length)}
         </div>
       </div>
       ${renderReleaseBarHtml(summary)}
@@ -587,12 +586,7 @@ export async function openMrDrawer(mr, loadedDetail) {
         showErrorNotice(err.message);
       }
     });
-    $('btn-sib-joint-review')?.addEventListener('click', (e) => {
-      void triggerJointAiReview(groupObj, e.currentTarget);
-    });
-    $('btn-sib-attach-all')?.addEventListener('click', (e) => {
-      void attachJointGroupContext(groupObj, e.currentTarget);
-    });
+    bindJointReview(card.querySelector('[data-joint-index]'), groupObj);
     card.querySelectorAll('[data-sibling-mr-idx]').forEach((row) => {
       row.addEventListener('click', () => {
         const targetMr = others[Number(row.dataset.siblingMrIdx)];

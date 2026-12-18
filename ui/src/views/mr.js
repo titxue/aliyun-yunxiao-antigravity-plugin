@@ -3,7 +3,7 @@
  */
 
 import { $, actions, getRepoCatalog, resolveMrRepoDisplay, state } from '../core/state.js';
-import { attachAgentContext, callTool, isSidecarRuntime, sendAgentMessage } from '../core/bridge.js';
+import { attachAgentContext, callTool, isSidecarRuntime, sendAgentMessage, startReviewConversation } from '../core/bridge.js';
 import { escapeHtml, flashButtonLabel, formatRelativeTime, mrIconSvg, showErrorNotice, skeletonHtml } from '../core/utils.js';
 import { renderNotConfiguredEmpty, renderPaginationBar } from '../components/pagination.js';
 
@@ -101,8 +101,7 @@ export function buildJointGroupLines(items) {
   });
 }
 
-export async function triggerJointAiReview(group, btn = null) {
-  if (!group?.items?.length) return;
+function buildJointReviewPrompt(group) {
   const orgId = group.items[0]?.organizationId || state.selectedOrgId;
   const summary = group.summary || {};
   const statusNote =
@@ -110,31 +109,89 @@ export async function triggerJointAiReview(group, btn = null) {
       ? `注意防漏合：该分支已有 ${summary.merged} 个仓库合并，仍有 ${summary.opened} 个仓库开启中`
       : `共 ${group.items.length} 个仓库联动（开启中 ${summary.opened || 0} / 已合并 ${summary.merged || 0} / 冲突 ${summary.conflicts || 0}）`;
   const lines = buildJointGroupLines(group.items);
-  try {
-    await sendAgentMessage(
-      `请使用 yunxiao-codeup-review 技能的「跨仓库联合 Review（Step 4）」流程，对以下共享同一分支（${group.sourceBranch} -> ${group.targetBranch}）的跨仓库联动 MR 进行联合代码审查：\n- 组织 ID：${orgId}\n- 联动状态：${statusNote}\n\n涉及的合并请求：\n${lines.join('\n')}\n\n请拉取上述所有仓库 MR 的完整 Diff，先输出「跨仓联动总览表」并重点交叉核对：1) 上下游接口路径/入参/出参/字段枚举是否两边对齐；2) 是否有发版先后顺序或灰度兼容隐患；3) 防漏合与单仓回滚风险；4) 各仓库自身 Bug/边界问题。确认后再决定是否发布评论到 Codeup。`
-    );
-    if (btn) flashButtonLabel(btn, '已发送 ✓');
-  } catch (err) {
-    showErrorNotice(`发送联合 Review 失败：${err.message}`);
-  }
+  return `请使用 yunxiao-codeup-review 技能的「跨仓库联合 Review（Step 4）」流程，对以下共享同一分支（${group.sourceBranch} -> ${group.targetBranch}）的跨仓库联动 MR 进行联合代码审查：\n- 组织 ID：${orgId}\n- 联动状态：${statusNote}\n\n涉及的合并请求：\n${lines.join('\n')}\n\n请拉取上述所有仓库 MR 的完整 Diff，先输出「跨仓联动总览表」并重点交叉核对：1) 上下游接口路径/入参/出参/字段枚举是否两边对齐；2) 是否有发版先后顺序或灰度兼容隐患；3) 防漏合与单仓回滚风险；4) 各仓库自身 Bug/边界问题。确认后再决定是否发布评论到 Codeup。`;
 }
 
-export async function attachJointGroupContext(group, btn = null) {
-  if (!group?.items?.length) return;
+async function attachJointGroupContext(group) {
   const orgId = group.items[0]?.organizationId || state.selectedOrgId;
   const lines = buildJointGroupLines(group.items);
-  try {
-    await attachAgentContext({
-      id: `codeup-group-${group.sourceBranch}-${group.targetBranch}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-      uri: `codeup://group/${encodeURIComponent(group.sourceBranch)}`,
-      label: `跨仓联动 (${group.items.length} 仓): ${group.sourceBranch.slice(0, 24)}`,
-      text: `阿里云效 Codeup 跨仓联动 MR 组：\norganizationId=${orgId}\nsourceBranch=${group.sourceBranch}\ntargetBranch=${group.targetBranch}\nstatus=${group.summary?.status || ''}\n\nMR 清单：\n${lines.join('\n')}`,
-    });
-    if (btn) flashButtonLabel(btn, '已附加 ✓');
-  } catch (err) {
-    showErrorNotice(`附加失败：${err.message}`);
-  }
+  await attachAgentContext({
+    id: `codeup-group-${group.sourceBranch}-${group.targetBranch}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+    uri: `codeup://group/${encodeURIComponent(group.sourceBranch)}`,
+    label: `跨仓联动 (${group.items.length} 仓): ${group.sourceBranch.slice(0, 24)}`,
+    text: `阿里云效 Codeup 跨仓联动 MR 组：\norganizationId=${orgId}\nsourceBranch=${group.sourceBranch}\ntargetBranch=${group.targetBranch}\nstatus=${group.summary?.status || ''}\n\nMR 清单：\n${lines.join('\n')}`,
+  });
+}
+
+function jointReviewOptions() {
+  const options = [];
+  if (state.capabilities?.newConversation) options.push(['new', '在新会话中评审']);
+  if (state.capabilities?.message) options.push(['current', '在当前会话中评审']);
+  if (state.capabilities?.updateModelContext) options.push(['attach', '仅附加上下文']);
+  return options;
+}
+
+export function jointReviewHtml(index, count) {
+  const options = jointReviewOptions();
+  if (!options.length) return '';
+  const [mode, title] = options[0];
+  const label = mode === 'new' ? '联合 AI Review' : mode === 'current' ? '当前会话评审' : '仅附加上下文';
+  const id = 'joint-menu-' + index;
+  return `
+    <div class="joint-review" data-joint-index="${index}">
+      <button type="button" class="pt-btn pt-btn-sm pt-btn-subtle" data-review-mode="${mode}" title="${title}">${label} (${count} 仓)</button>
+      ${options.length > 1 ? `
+        <button type="button" class="pt-btn pt-btn-sm pt-btn-subtle joint-toggle" popovertarget="${id}" aria-label="选择联合评审方式">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        </button>
+        <div id="${id}" popover="auto" class="pt-dd-menu joint-menu">
+          ${options.map(([value, text]) => `<button class="pt-dd-item" type="button" data-review-mode="${value}">${text}</button>`).join('')}
+        </div>` : ''}
+    </div>`;
+}
+
+export function bindJointReview(control, group) {
+  if (!control || !group?.items?.length) return;
+  const primary = control.querySelector('[data-review-mode]');
+  const menu = control.querySelector('.joint-menu');
+  menu?.addEventListener('beforetoggle', event => {
+    if (event.newState !== 'open') return;
+    const rect = control.getBoundingClientRect();
+    menu.style.right = Math.max(8, Math.min(innerWidth - rect.right, innerWidth - 188)) + 'px';
+    const above = innerHeight - rect.bottom < 130 && rect.top > innerHeight - rect.bottom;
+    menu.style.top = above ? 'auto' : rect.bottom + 5 + 'px';
+    menu.style.bottom = above ? innerHeight - rect.top + 5 + 'px' : 'auto';
+    menu.dataset.side = above ? 'top' : 'bottom';
+  });
+  control.addEventListener('click', async event => {
+    const button = event.target.closest('[data-review-mode]');
+    if (!button || primary.disabled) return;
+    event.stopPropagation();
+    if (menu?.matches(':popover-open')) menu.hidePopover();
+    const mode = button.dataset.reviewMode;
+    const toggle = control.querySelector('.joint-toggle');
+    primary.disabled = true;
+    if (toggle) toggle.disabled = true;
+    try {
+      if (mode === 'attach') {
+        await attachJointGroupContext(group);
+      } else {
+        const message = buildJointReviewPrompt(group);
+        if (mode === 'new') {
+          await startReviewConversation(message, `联合评审 · ${group.sourceBranch} → ${group.targetBranch}`);
+        } else {
+          await sendAgentMessage(message);
+        }
+      }
+      const feedback = { new: '已发起新会话', current: '已发送', attach: '已附加' };
+      flashButtonLabel(primary, feedback[mode] + ' ✓');
+    } catch (err) {
+      primary.disabled = false;
+      showErrorNotice(`联合评审操作失败：${err.message}`);
+    } finally {
+      if (toggle) toggle.disabled = false;
+    }
+  });
 }
 
 let pendingScrollGroupKey = '';
@@ -247,8 +304,6 @@ export function renderMrGroups() {
   state.mrGroupsPage = Math.min(Math.max(1, state.mrGroupsPage), totalPages);
   const start = (state.mrGroupsPage - 1) * perPage;
   const slice = groups.slice(start, start + perPage);
-  const canMessage = Boolean(state.capabilities?.message);
-  const canUpdateCtx = Boolean(state.capabilities?.updateModelContext);
 
   listEl.innerHTML = slice
     .map((group, gIdx) => {
@@ -300,10 +355,7 @@ export function renderMrGroups() {
                 ${group.latestUpdatedAt ? `<span>· ${escapeHtml(formatRelativeTime(group.latestUpdatedAt))}</span>` : ''}
               </div>
             </div>
-            <div class="pt-group-actions">
-              ${canMessage ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-group-review="${gIdx}">联合 AI Review</button>` : ''}
-              ${canUpdateCtx ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-group-attach="${gIdx}">全部附加</button>` : ''}
-            </div>
+            ${jointReviewHtml(gIdx, group.items.length)}
           </div>
           ${renderReleaseBarHtml(group.summary)}
           <div class="pt-list-body">${rowsHtml}</div>
@@ -319,19 +371,8 @@ export function renderMrGroups() {
       if (mr) actions.openMrDrawer(mr);
     });
   });
-  listEl.querySelectorAll('[data-group-review]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const group = slice[Number(btn.dataset.groupReview)];
-      if (group) void triggerJointAiReview(group, btn);
-    });
-  });
-  listEl.querySelectorAll('[data-group-attach]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const group = slice[Number(btn.dataset.groupAttach)];
-      if (group) void attachJointGroupContext(group, btn);
-    });
+  listEl.querySelectorAll('[data-joint-index]').forEach(control => {
+    bindJointReview(control, slice[Number(control.dataset.jointIndex)]);
   });
 
   if (pagerCard) {
