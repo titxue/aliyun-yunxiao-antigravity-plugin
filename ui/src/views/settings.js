@@ -245,6 +245,7 @@ export async function handleSaveOrTestConfig(testOnly = false) {
       codeupHosts: $('cfg-hosts').value.trim(),
       enableDailyReport: Boolean($('cfg-enable-daily')?.checked),
       cloneDir: $('cfg-clone-dir')?.value.trim() ?? undefined,
+      cloneProtocol: state.config?.cloneProtocol === 'https' ? 'https' : 'ssh',
       testOnly,
     };
 

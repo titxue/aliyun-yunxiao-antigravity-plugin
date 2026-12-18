@@ -388,7 +388,7 @@ function bindEvents() {
 
   $('btn-save-clone-dir')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const cloneDir = $('repo-clone-dir')?.value.trim() || '';
+    const cloneDir = $('cfg-clone-dir')?.value.trim() || '';
     const activeProto = document.querySelector('[data-clone-proto][aria-pressed="true"]')?.dataset.cloneProto || 'ssh';
     btn.disabled = true;
     try {
@@ -400,7 +400,7 @@ function bindEvents() {
       flashButtonLabel(btn, '已保存 ✓', 1600);
     } catch (err) {
       btn.disabled = false;
-      showErrorNotice(`保存目录失败：${err.message}`);
+      showSettingsFeedback(`保存目录失败：${err.message}`, true);
     }
   });
 

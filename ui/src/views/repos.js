@@ -52,13 +52,6 @@ function getVisibleRepositoriesPage() {
 
 export function syncCloneControlsFromConfig() {
   const cfg = state.config || {};
-  const dirInput = $('repo-clone-dir');
-  if (dirInput) {
-    dirInput.value = cfg.cloneDir || cfg.defaultCloneDir || '';
-    if (cfg.defaultCloneDir) {
-      dirInput.placeholder = `默认：${cfg.defaultCloneDir}`;
-    }
-  }
   const proto = cfg.cloneProtocol === 'https' ? 'https' : 'ssh';
   document.querySelectorAll('[data-clone-proto]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.cloneProto === proto));
@@ -93,9 +86,8 @@ function showCloneStatusBar({ message, repoDir, isWarn = false }) {
 
 async function cloneOrPullRepoFromRow(repo, btn) {
   if (!repo || !btn) return;
-  const targetDir = $('repo-clone-dir')?.value.trim() || state.config?.cloneDir || '';
-  const activeProtoBtn = document.querySelector('[data-clone-proto][aria-pressed="true"]');
-  const protocol = activeProtoBtn?.dataset.cloneProto || state.config?.cloneProtocol || 'ssh';
+  const targetDir = state.config?.cloneDir || '';
+  const protocol = state.config?.cloneProtocol === 'https' ? 'https' : 'ssh';
   const origText = btn.textContent;
   btn.disabled = true;
   btn.textContent = '拉取中...';
