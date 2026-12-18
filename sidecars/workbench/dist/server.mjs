@@ -21821,12 +21821,27 @@ if (process.argv[1] && path.basename(process.argv[1]) === "detect-codeup-repo.mj
 }
 
 // sidecars/workbench/yunxiao-client.mjs
+import { execFile, spawn } from "node:child_process";
 import fs2 from "node:fs";
 import os2 from "node:os";
 import path2 from "node:path";
+import { promisify } from "node:util";
+var execFileAsync = promisify(execFile);
 var DEFAULT_API_BASE = "https://openapi-rdc.aliyuncs.com";
 var DEFAULT_TOOLSETS = "code-management,organization-management,project-management";
 var PAT_CONSOLE_URL = "https://account-devops.aliyun.com/settings/personalAccessToken";
+function getDefaultCloneDir() {
+  return path2.join(os2.homedir(), ".gemini", "antigravity", "scratch");
+}
+function expandHomePath(rawPath) {
+  const p = String(rawPath || "").trim();
+  if (!p) return getDefaultCloneDir();
+  if (p === "~") return os2.homedir();
+  if (p.startsWith("~/") || p.startsWith("~\\")) {
+    return path2.join(os2.homedir(), p.slice(2));
+  }
+  return p;
+}
 function getEnvFilePath() {
   return path2.join(os2.homedir(), ".yunxiao-plugin.env");
 }
@@ -21853,6 +21868,9 @@ function getSafeConfigStatus(pluginRoot = "") {
     toolsets: (cfg.DEVOPS_TOOLSETS || DEFAULT_TOOLSETS).trim(),
     codeupHosts: (cfg.CODEUP_HOSTS || "").trim(),
     enableDailyReport: /^(1|true|yes|on)$/i.test(String(cfg.YUNXIAO_ENABLE_DAILY_REPORT || "").trim()),
+    cloneDir: (cfg.YUNXIAO_CLONE_DIR || "").trim() || getDefaultCloneDir(),
+    defaultCloneDir: getDefaultCloneDir(),
+    cloneProtocol: String(cfg.YUNXIAO_CLONE_PROTOCOL || "ssh").trim().toLowerCase() === "https" ? "https" : "ssh",
     envFilePath: getEnvFilePath(),
     patConsoleUrl: PAT_CONSOLE_URL
   };
@@ -21893,6 +21911,19 @@ function saveEnvConfig(patch = {}) {
     if (patch.enableDailyReport) next.YUNXIAO_ENABLE_DAILY_REPORT = "true";
     else delete next.YUNXIAO_ENABLE_DAILY_REPORT;
   }
+  if (typeof patch.cloneDir === "string") {
+    const cleaned = patch.cloneDir.trim();
+    if (cleaned && path2.resolve(expandHomePath(cleaned)) !== path2.resolve(getDefaultCloneDir())) {
+      next.YUNXIAO_CLONE_DIR = cleaned;
+    } else {
+      delete next.YUNXIAO_CLONE_DIR;
+    }
+  }
+  if (typeof patch.cloneProtocol === "string") {
+    const cleaned = patch.cloneProtocol.trim().toLowerCase();
+    if (cleaned === "https") next.YUNXIAO_CLONE_PROTOCOL = "https";
+    else delete next.YUNXIAO_CLONE_PROTOCOL;
+  }
   const lines = [
     "# Alibaba Cloud Yunxiao Antigravity Plugin Configuration",
     "# Managed by aliyun-yunxiao Workbench (do NOT commit this file to Git)"
@@ -21903,7 +21934,9 @@ function saveEnvConfig(patch = {}) {
     "YUNXIAO_ORG_ID",
     "DEVOPS_TOOLSETS",
     "CODEUP_HOSTS",
-    "YUNXIAO_ENABLE_DAILY_REPORT"
+    "YUNXIAO_ENABLE_DAILY_REPORT",
+    "YUNXIAO_CLONE_DIR",
+    "YUNXIAO_CLONE_PROTOCOL"
   ];
   const seen = /* @__PURE__ */ new Set();
   for (const key of orderedKeys) {
@@ -21928,6 +21961,126 @@ function saveEnvConfig(patch = {}) {
     }
   }
   return envFile;
+}
+function sanitizeRepoFolderName(rawName, fallbackUrl = "") {
+  let base = String(rawName || "").trim();
+  if (!base && fallbackUrl) {
+    base = String(fallbackUrl).split("/").pop() || "";
+  }
+  base = base.replace(/\.git$/i, "").split("/").pop().split("\\").pop().trim();
+  base = base.replace(/[<>:"|?*\x00-\x1f]/g, "_");
+  if (!base || base === "." || base === "..") {
+    throw new Error("\u65E0\u6548\u7684\u4ED3\u5E93\u76EE\u5F55\u540D\u3002");
+  }
+  return base;
+}
+async function cloneOrPullRepository({
+  pluginRoot = "",
+  repoName = "",
+  sshUrl = "",
+  httpUrl = "",
+  webUrl = "",
+  targetDir = "",
+  protocol = ""
+} = {}) {
+  const cfg = getSafeConfigStatus(pluginRoot);
+  const chosenProtocol = (protocol || cfg.cloneProtocol || "ssh").toLowerCase() === "https" ? "https" : "ssh";
+  const fallbackHttp = webUrl ? `${webUrl.replace(/\/+$/, "").replace(/\.git$/i, "")}.git` : "";
+  const cloneUrl = chosenProtocol === "https" ? (httpUrl || fallbackHttp || sshUrl).trim() : (sshUrl || httpUrl || fallbackHttp).trim();
+  if (!cloneUrl || cloneUrl.startsWith("-") || !/^(git@|ssh:\/\/|https?:\/\/)/i.test(cloneUrl)) {
+    throw new Error("\u672A\u80FD\u83B7\u53D6\u5230\u6709\u6548\u7684\u4ED3\u5E93\u514B\u9686\u5730\u5740\uFF08SSH/HTTPS\uFF09\u3002");
+  }
+  const baseDir = path2.resolve(expandHomePath(targetDir || cfg.cloneDir || getDefaultCloneDir()));
+  const folderName = sanitizeRepoFolderName(repoName, cloneUrl);
+  const repoDir = path2.resolve(baseDir, folderName);
+  if (!repoDir.startsWith(`${baseDir}${path2.sep}`)) {
+    throw new Error("\u76EE\u6807\u76EE\u5F55\u8DEF\u5F84\u8D8A\u754C\uFF0C\u5DF2\u62D2\u7EDD\u64CD\u4F5C\u3002");
+  }
+  fs2.mkdirSync(baseDir, { recursive: true });
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const runGit2 = async (args, cwd = baseDir) => {
+    try {
+      return await execFileAsync("git", args, {
+        cwd,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 12e4,
+        maxBuffer: 4 * 1024 * 1024
+      });
+    } catch (err) {
+      const detail = String(err?.stderr || err?.stdout || err?.message || "").trim();
+      const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || "Git \u547D\u4EE4\u6267\u884C\u5931\u8D25";
+      throw new Error(firstLine.slice(0, 260));
+    }
+  };
+  if (fs2.existsSync(repoDir)) {
+    const gitMeta = path2.join(repoDir, ".git");
+    if (!fs2.existsSync(gitMeta)) {
+      const entries = fs2.readdirSync(repoDir);
+      if (entries.length > 0) {
+        throw new Error(`\u76EE\u6807\u8DEF\u5F84\u5DF2\u5B58\u5728\u540C\u540D\u975E Git \u6587\u4EF6\u5939\uFF1A${repoDir}`);
+      }
+      await runGit2(["clone", "--", cloneUrl, repoDir], baseDir);
+      const { stdout: brOut3 } = await runGit2(["rev-parse", "--abbrev-ref", "HEAD"], repoDir).catch(() => ({ stdout: "" }));
+      return {
+        action: "cloned",
+        repoDir,
+        branch: brOut3.trim(),
+        cloneUrl,
+        message: `\u5DF2\u514B\u9686\u5230 ${repoDir}`
+      };
+    }
+    await runGit2(["fetch", "--all", "--prune"], repoDir);
+    const { stdout: brOut2 } = await runGit2(["rev-parse", "--abbrev-ref", "HEAD"], repoDir).catch(() => ({ stdout: "" }));
+    const { stdout: statusOut } = await runGit2(["status", "--porcelain"], repoDir).catch(() => ({ stdout: "" }));
+    const branch = brOut2.trim();
+    if (statusOut.trim()) {
+      return {
+        action: "fetched_dirty",
+        repoDir,
+        branch,
+        cloneUrl,
+        message: `\u4ED3\u5E93\u5DF2\u5B58\u5728\u4E14\u6709\u672A\u63D0\u4EA4\u6539\u52A8\uFF0C\u5DF2\u6267\u884C git fetch\uFF08\u8DF3\u8FC7 pull \u4EE5\u4FDD\u62A4\u672C\u5730\u4FEE\u6539\uFF09`
+      };
+    }
+    try {
+      await runGit2(["pull", "--ff-only"], repoDir);
+      return {
+        action: "pulled",
+        repoDir,
+        branch,
+        cloneUrl,
+        message: `\u4ED3\u5E93\u5DF2\u5B58\u5728\uFF0C\u5DF2\u62C9\u53D6\u6700\u65B0\u4EE3\u7801\uFF08${branch || "\u5F53\u524D\u5206\u652F"}\uFF09`
+      };
+    } catch {
+      return {
+        action: "fetched_diverged",
+        repoDir,
+        branch,
+        cloneUrl,
+        message: `\u4ED3\u5E93\u5DF2\u5B58\u5728\u4E14\u5F53\u524D\u5206\u652F\u65E0\u6CD5\u5FEB\u8FDB\u5408\u5E76\uFF0C\u5DF2\u6267\u884C git fetch\uFF08\u8BF7\u624B\u52A8\u5904\u7406\u5206\u652F\u5408\u5E76\uFF09`
+      };
+    }
+  }
+  await runGit2(["clone", "--", cloneUrl, repoDir], baseDir);
+  const { stdout: brOut } = await runGit2(["rev-parse", "--abbrev-ref", "HEAD"], repoDir).catch(() => ({ stdout: "" }));
+  return {
+    action: "cloned",
+    repoDir,
+    branch: brOut.trim(),
+    cloneUrl,
+    message: `\u5DF2\u514B\u9686\u5230 ${repoDir}`
+  };
+}
+function openLocalDirectory(dirPath) {
+  const resolved = path2.resolve(expandHomePath(dirPath));
+  if (!fs2.existsSync(resolved) || !fs2.statSync(resolved).isDirectory()) {
+    throw new Error(`\u76EE\u5F55\u4E0D\u5B58\u5728\uFF1A${resolved}`);
+  }
+  const cmd = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  const child = spawn(cmd, [resolved], { detached: true, stdio: "ignore", windowsHide: true });
+  child.unref();
+  return resolved;
 }
 function unwrapArray(data) {
   if (Array.isArray(data)) return data;
@@ -23665,6 +23818,8 @@ function createWorkbenchServer() {
         toolsets: external_exports.string().optional(),
         codeupHosts: external_exports.string().optional(),
         enableDailyReport: external_exports.boolean().optional(),
+        cloneDir: external_exports.string().optional(),
+        cloneProtocol: external_exports.enum(["ssh", "https"]).optional(),
         testOnly: external_exports.boolean().optional()
       },
       _meta: APP_ONLY_META
@@ -23689,7 +23844,9 @@ function createWorkbenchServer() {
             defaultOrgId: args.defaultOrgId,
             toolsets: args.toolsets,
             codeupHosts: args.codeupHosts,
-            enableDailyReport: args.enableDailyReport
+            enableDailyReport: args.enableDailyReport,
+            cloneDir: args.cloneDir,
+            cloneProtocol: args.cloneProtocol
           });
         }
         const safeConfig = getSafeConfigStatus(pluginRoot);
@@ -23715,14 +23872,18 @@ function createWorkbenchServer() {
       title: "\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u529F\u80FD\u504F\u597D",
       description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5373\u65F6\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u53EF\u9009\u529F\u80FD\u5F00\u5173\uFF08\u5982\u662F\u5426\u542F\u7528\u4E2A\u4EBA\u65E5\u62A5\u770B\u677F\uFF09\u5230 ~/.yunxiao-plugin.env\u3002",
       inputSchema: {
-        enableDailyReport: external_exports.boolean().optional()
+        enableDailyReport: external_exports.boolean().optional(),
+        cloneDir: external_exports.string().optional(),
+        cloneProtocol: external_exports.enum(["ssh", "https"]).optional()
       },
       _meta: APP_ONLY_META
     },
     async (args = {}) => {
       try {
         const savedPath = saveEnvConfig({
-          enableDailyReport: typeof args.enableDailyReport === "boolean" ? args.enableDailyReport : void 0
+          enableDailyReport: typeof args.enableDailyReport === "boolean" ? args.enableDailyReport : void 0,
+          cloneDir: typeof args.cloneDir === "string" ? args.cloneDir : void 0,
+          cloneProtocol: typeof args.cloneProtocol === "string" ? args.cloneProtocol : void 0
         });
         return appResult(
           {
@@ -23732,6 +23893,49 @@ function createWorkbenchServer() {
           },
           "\u5DF2\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u504F\u597D\u8BBE\u7F6E"
         );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_clone_repository",
+    {
+      title: "\u62C9\u53D6\u6216\u514B\u9686 Codeup \u4ED3\u5E93\u5230\u672C\u5730",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5C06\u6307\u5B9A Codeup \u4ED3\u5E93\u514B\u9686\u5230\u76EE\u6807\u76EE\u5F55\uFF08\u9ED8\u8BA4\u7528\u6237\u5E94\u7528\u76EE\u5F55\uFF09\uFF0C\u82E5\u5DF2\u5B58\u5728\u5219\u6267\u884C\u5B89\u5168 fetch/pull\u3002",
+      inputSchema: {
+        repoName: external_exports.string(),
+        sshUrl: external_exports.string().optional(),
+        httpUrl: external_exports.string().optional(),
+        webUrl: external_exports.string().optional(),
+        targetDir: external_exports.string().optional(),
+        protocol: external_exports.enum(["ssh", "https"]).optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const result = await cloneOrPullRepository({ pluginRoot, ...args });
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_open_local_dir",
+    {
+      title: "\u5728\u7CFB\u7EDF\u6587\u4EF6\u7BA1\u7406\u5668\u6253\u5F00\u672C\u5730\u76EE\u5F55",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u6253\u5F00\u5DF2\u514B\u9686\u7684\u672C\u5730\u4ED3\u5E93\u6587\u4EF6\u5939\u3002",
+      inputSchema: {
+        dirPath: external_exports.string()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const openedPath = openLocalDirectory(args.dirPath);
+        return appResult({ ok: true, openedPath }, `\u5DF2\u6253\u5F00 ${openedPath}`);
       } catch (err) {
         return appError(err);
       }

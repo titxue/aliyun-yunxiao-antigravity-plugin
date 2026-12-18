@@ -162,6 +162,12 @@ export function populateSettingsForm() {
   if (dailyToggle) {
     dailyToggle.checked = isDailyEnabled();
   }
+  const cloneDirInput = $('cfg-clone-dir');
+  if (cloneDirInput) {
+    cloneDirInput.value = cfg.cloneDir || '';
+    if (cfg.defaultCloneDir) cloneDirInput.placeholder = cfg.defaultCloneDir;
+  }
+  actions.syncCloneControlsFromConfig?.();
 }
 
 export function showSettingsFeedback(message, isError = false) {
@@ -238,6 +244,7 @@ export async function handleSaveOrTestConfig(testOnly = false) {
       toolsets: collectSelectedToolsets(),
       codeupHosts: $('cfg-hosts').value.trim(),
       enableDailyReport: Boolean($('cfg-enable-daily')?.checked),
+      cloneDir: $('cfg-clone-dir')?.value.trim() ?? undefined,
       testOnly,
     };
 

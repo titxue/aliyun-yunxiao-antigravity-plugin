@@ -14,9 +14,11 @@ import { startSidebar } from './sidebar.mjs';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  cloneOrPullRepository,
   createClientFromConfig,
   getSafeConfigStatus,
   isPlaceholderToken,
+  openLocalDirectory,
   saveEnvConfig,
 } from '../workbench/yunxiao-client.mjs';
 
@@ -170,6 +172,8 @@ app.api('/api/yunxiao_app_save_config', async (data = {}) => {
       toolsets: data.toolsets,
       codeupHosts: data.codeupHosts,
       enableDailyReport: typeof data.enableDailyReport === 'boolean' ? data.enableDailyReport : undefined,
+      cloneDir: typeof data.cloneDir === 'string' ? data.cloneDir : undefined,
+      cloneProtocol: typeof data.cloneProtocol === 'string' ? data.cloneProtocol : undefined,
     });
   }
 
@@ -186,12 +190,24 @@ app.api('/api/yunxiao_app_save_config', async (data = {}) => {
 app.api('/api/yunxiao_app_save_preferences', async (data = {}) => {
   const savedPath = saveEnvConfig({
     enableDailyReport: typeof data.enableDailyReport === 'boolean' ? data.enableDailyReport : undefined,
+    cloneDir: typeof data.cloneDir === 'string' ? data.cloneDir : undefined,
+    cloneProtocol: typeof data.cloneProtocol === 'string' ? data.cloneProtocol : undefined,
   });
   return {
     ok: true,
     savedPath,
     config: getSafeConfigStatus(pluginRoot),
   };
+});
+
+app.api('/api/yunxiao_app_clone_repository', async (data = {}) => {
+  const result = await cloneOrPullRepository({ pluginRoot, ...data });
+  return { ok: true, ...result };
+});
+
+app.api('/api/yunxiao_app_open_local_dir', async (data = {}) => {
+  const openedPath = openLocalDirectory(data.dirPath);
+  return { ok: true, openedPath };
 });
 
 app.api('/api/yunxiao_app_clear_token', async () => {

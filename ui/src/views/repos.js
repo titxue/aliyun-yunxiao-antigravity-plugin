@@ -4,7 +4,7 @@
 
 import { $, actions, getRepoCatalog, state, stripOrgPrefix } from '../core/state.js';
 import { callTool, openExternal } from '../core/bridge.js';
-import { escapeHtml, formatRelativeTime, showErrorNotice, skeletonHtml } from '../core/utils.js';
+import { escapeHtml, flashButtonLabel, formatRelativeTime, showErrorNotice, skeletonHtml } from '../core/utils.js';
 import { refreshPtSelect } from '../components/select.js';
 import { renderNotConfiguredEmpty, renderPaginationBar } from '../components/pagination.js';
 
@@ -48,6 +48,80 @@ function getVisibleRepositoriesPage() {
     },
     total: allMine.length,
   };
+}
+
+export function syncCloneControlsFromConfig() {
+  const cfg = state.config || {};
+  const dirInput = $('repo-clone-dir');
+  if (dirInput) {
+    dirInput.value = cfg.cloneDir || cfg.defaultCloneDir || '';
+    if (cfg.defaultCloneDir) {
+      dirInput.placeholder = `默认：${cfg.defaultCloneDir}`;
+    }
+  }
+  const proto = cfg.cloneProtocol === 'https' ? 'https' : 'ssh';
+  document.querySelectorAll('[data-clone-proto]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.cloneProto === proto));
+  });
+}
+
+function showCloneStatusBar({ message, repoDir, isWarn = false }) {
+  const bar = $('repo-clone-status');
+  if (!bar) return;
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+      <span style="color:${isWarn ? 'var(--pt-amber)' : 'var(--pt-green)'};font-weight:500;">${escapeHtml(message)}</span>
+      ${repoDir ? ` · <code title="${escapeHtml(repoDir)}">${escapeHtml(repoDir)}</code>` : ''}
+    </div>
+    <div class="pt-toolbar" style="gap:6px;flex:none;">
+      ${repoDir ? `<button id="btn-clone-open-dir" class="pt-link-btn" type="button">打开目录</button>` : ''}
+      <button id="btn-clone-close-bar" class="pt-link-btn" type="button" style="color:var(--pt-muted);">关闭</button>
+    </div>
+  `;
+  $('btn-clone-open-dir')?.addEventListener('click', async () => {
+    try {
+      await callTool('yunxiao_app_open_local_dir', { dirPath: repoDir });
+    } catch (err) {
+      showErrorNotice(err.message);
+    }
+  });
+  $('btn-clone-close-bar')?.addEventListener('click', () => {
+    bar.hidden = true;
+  });
+}
+
+async function cloneOrPullRepoFromRow(repo, btn) {
+  if (!repo || !btn) return;
+  const targetDir = $('repo-clone-dir')?.value.trim() || state.config?.cloneDir || '';
+  const activeProtoBtn = document.querySelector('[data-clone-proto][aria-pressed="true"]');
+  const protocol = activeProtoBtn?.dataset.cloneProto || state.config?.cloneProtocol || 'ssh';
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '拉取中...';
+  try {
+    const res = await callTool('yunxiao_app_clone_repository', {
+      repoName: repo.name || stripOrgPrefix(repo.pathWithNamespace, state.selectedOrgId).split('/').pop(),
+      sshUrl: repo.sshUrl || '',
+      httpUrl: repo.httpUrl || '',
+      webUrl: repo.webUrl || '',
+      targetDir: targetDir || undefined,
+      protocol,
+    });
+    const shortLabel = res.action === 'cloned' ? '已克隆 ✓' : res.action === 'pulled' ? '已更新 ✓' : '已同步 ✓';
+    btn.textContent = origText;
+    btn.disabled = false;
+    flashButtonLabel(btn, shortLabel, 2200);
+    showCloneStatusBar({
+      message: res.message || shortLabel,
+      repoDir: res.repoDir || '',
+      isWarn: res.action === 'fetched_dirty' || res.action === 'fetched_diverged',
+    });
+  } catch (err) {
+    btn.textContent = origText;
+    btn.disabled = false;
+    showErrorNotice(`拉取 ${repo.name} 失败：${err.message}`);
+  }
 }
 
 export function renderRepoList() {
@@ -115,6 +189,7 @@ export function renderRepoList() {
           </div>
         </div>
         <div class="pt-row-actions">
+          <button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-repo-clone="${idx}" title="克隆到目标目录（已存在则自动拉取更新）">拉取</button>
           <button class="pt-btn pt-btn-sm" type="button" data-repo-mrs="${idx}">MR</button>
           <button class="pt-btn pt-btn-sm" type="button" data-repo-branches="${idx}">分支</button>
           ${repo.webUrl ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-repo-open="${idx}" title="在 Codeup 打开">↗</button>` : ''}
@@ -124,6 +199,12 @@ export function renderRepoList() {
     })
     .join('');
 
+  container.querySelectorAll('[data-repo-clone]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const repo = visibleRepos[Number(btn.dataset.repoClone)];
+      if (repo) void cloneOrPullRepoFromRow(repo, btn);
+    });
+  });
   container.querySelectorAll('[data-repo-mrs]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const repo = visibleRepos[Number(btn.dataset.repoMrs)];

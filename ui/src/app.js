@@ -5,7 +5,7 @@
 
 import { $, MR_TEMPLATE, actions, isDailyEnabled, state } from './core/state.js';
 import { app, applyTheme, callTool, isSidecarRuntime, openExternal, sendAgentMessage, syncHostThemePolarity } from './core/bridge.js';
-import { formatLocalDate, renderSimpleMarkdown, showErrorNotice } from './core/utils.js';
+import { formatLocalDate, flashButtonLabel, renderSimpleMarkdown, showErrorNotice } from './core/utils.js';
 import { closeActivePtMenu, enhancePtSelect, refreshPtSelect } from './components/select.js';
 import {
   closeCreateMrModal,
@@ -46,6 +46,7 @@ import {
   loadRepositories,
   renderBranchList,
   renderRepoList,
+  syncCloneControlsFromConfig,
   syncRepoDropdowns,
 } from './views/repos.js';
 import {
@@ -80,6 +81,7 @@ Object.assign(actions, {
   updateDailyTabBadge,
   renderRepoList,
   renderBranchList,
+  syncCloneControlsFromConfig,
   syncRepoDropdowns,
   loadAllRepositoriesForDropdowns,
   loadRepositories,
@@ -382,6 +384,39 @@ function bindEvents() {
         loadRepositories(1);
       }
     }, 300);
+  });
+
+  $('btn-save-clone-dir')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const cloneDir = $('repo-clone-dir')?.value.trim() || '';
+    const activeProto = document.querySelector('[data-clone-proto][aria-pressed="true"]')?.dataset.cloneProto || 'ssh';
+    btn.disabled = true;
+    try {
+      const res = await callTool('yunxiao_app_save_preferences', { cloneDir, cloneProtocol: activeProto });
+      state.config = res.config || { ...(state.config || {}), cloneDir, cloneProtocol: activeProto };
+      syncCloneControlsFromConfig();
+      populateSettingsForm();
+      btn.disabled = false;
+      flashButtonLabel(btn, '已保存 ✓', 1600);
+    } catch (err) {
+      btn.disabled = false;
+      showErrorNotice(`保存目录失败：${err.message}`);
+    }
+  });
+
+  document.querySelectorAll('[data-clone-proto]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const proto = btn.dataset.cloneProto === 'https' ? 'https' : 'ssh';
+      document.querySelectorAll('[data-clone-proto]').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b.dataset.cloneProto === proto));
+      });
+      try {
+        const res = await callTool('yunxiao_app_save_preferences', { cloneProtocol: proto });
+        state.config = res.config || { ...(state.config || {}), cloneProtocol: proto };
+      } catch (err) {
+        showErrorNotice(`保存协议失败：${err.message}`);
+      }
+    });
   });
 
   $('branch-repo-select').addEventListener('change', (e) => {

@@ -3,14 +3,32 @@
  * Uses Node.js >= 20 built-in fetch (zero external HTTP dependencies).
  */
 
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { loadPluginConfig, parseEnvFile } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
+
+const execFileAsync = promisify(execFile);
 
 export const DEFAULT_API_BASE = 'https://openapi-rdc.aliyuncs.com';
 export const DEFAULT_TOOLSETS = 'code-management,organization-management,project-management';
 export const PAT_CONSOLE_URL = 'https://account-devops.aliyun.com/settings/personalAccessToken';
+
+export function getDefaultCloneDir() {
+  return path.join(os.homedir(), '.gemini', 'antigravity', 'scratch');
+}
+
+export function expandHomePath(rawPath) {
+  const p = String(rawPath || '').trim();
+  if (!p) return getDefaultCloneDir();
+  if (p === '~') return os.homedir();
+  if (p.startsWith('~/') || p.startsWith('~\\')) {
+    return path.join(os.homedir(), p.slice(2));
+  }
+  return p;
+}
 
 export function getEnvFilePath() {
   return path.join(os.homedir(), '.yunxiao-plugin.env');
@@ -44,6 +62,9 @@ export function getSafeConfigStatus(pluginRoot = '') {
     toolsets: (cfg.DEVOPS_TOOLSETS || DEFAULT_TOOLSETS).trim(),
     codeupHosts: (cfg.CODEUP_HOSTS || '').trim(),
     enableDailyReport: /^(1|true|yes|on)$/i.test(String(cfg.YUNXIAO_ENABLE_DAILY_REPORT || '').trim()),
+    cloneDir: (cfg.YUNXIAO_CLONE_DIR || '').trim() || getDefaultCloneDir(),
+    defaultCloneDir: getDefaultCloneDir(),
+    cloneProtocol: String(cfg.YUNXIAO_CLONE_PROTOCOL || 'ssh').trim().toLowerCase() === 'https' ? 'https' : 'ssh',
     envFilePath: getEnvFilePath(),
     patConsoleUrl: PAT_CONSOLE_URL,
   };
@@ -96,6 +117,21 @@ export function saveEnvConfig(patch = {}) {
     else delete next.YUNXIAO_ENABLE_DAILY_REPORT;
   }
 
+  if (typeof patch.cloneDir === 'string') {
+    const cleaned = patch.cloneDir.trim();
+    if (cleaned && path.resolve(expandHomePath(cleaned)) !== path.resolve(getDefaultCloneDir())) {
+      next.YUNXIAO_CLONE_DIR = cleaned;
+    } else {
+      delete next.YUNXIAO_CLONE_DIR;
+    }
+  }
+
+  if (typeof patch.cloneProtocol === 'string') {
+    const cleaned = patch.cloneProtocol.trim().toLowerCase();
+    if (cleaned === 'https') next.YUNXIAO_CLONE_PROTOCOL = 'https';
+    else delete next.YUNXIAO_CLONE_PROTOCOL;
+  }
+
   const lines = [
     '# Alibaba Cloud Yunxiao Antigravity Plugin Configuration',
     '# Managed by aliyun-yunxiao Workbench (do NOT commit this file to Git)',
@@ -107,6 +143,8 @@ export function saveEnvConfig(patch = {}) {
     'DEVOPS_TOOLSETS',
     'CODEUP_HOSTS',
     'YUNXIAO_ENABLE_DAILY_REPORT',
+    'YUNXIAO_CLONE_DIR',
+    'YUNXIAO_CLONE_PROTOCOL',
   ];
   const seen = new Set();
   for (const key of orderedKeys) {
@@ -133,6 +171,141 @@ export function saveEnvConfig(patch = {}) {
   }
 
   return envFile;
+}
+
+function sanitizeRepoFolderName(rawName, fallbackUrl = '') {
+  let base = String(rawName || '').trim();
+  if (!base && fallbackUrl) {
+    base = String(fallbackUrl).split('/').pop() || '';
+  }
+  base = base.replace(/\.git$/i, '').split('/').pop().split('\\').pop().trim();
+  base = base.replace(/[<>:"|?*\x00-\x1f]/g, '_');
+  if (!base || base === '.' || base === '..') {
+    throw new Error('无效的仓库目录名。');
+  }
+  return base;
+}
+
+/**
+ * Safely clone a Codeup repository into `targetDir/<repoName>`, or fast-forward pull if already cloned.
+ */
+export async function cloneOrPullRepository({
+  pluginRoot = '',
+  repoName = '',
+  sshUrl = '',
+  httpUrl = '',
+  webUrl = '',
+  targetDir = '',
+  protocol = '',
+} = {}) {
+  const cfg = getSafeConfigStatus(pluginRoot);
+  const chosenProtocol = (protocol || cfg.cloneProtocol || 'ssh').toLowerCase() === 'https' ? 'https' : 'ssh';
+  const fallbackHttp = webUrl ? `${webUrl.replace(/\/+$/, '').replace(/\.git$/i, '')}.git` : '';
+  const cloneUrl =
+    chosenProtocol === 'https'
+      ? (httpUrl || fallbackHttp || sshUrl).trim()
+      : (sshUrl || httpUrl || fallbackHttp).trim();
+
+  if (!cloneUrl || cloneUrl.startsWith('-') || !/^(git@|ssh:\/\/|https?:\/\/)/i.test(cloneUrl)) {
+    throw new Error('未能获取到有效的仓库克隆地址（SSH/HTTPS）。');
+  }
+
+  const baseDir = path.resolve(expandHomePath(targetDir || cfg.cloneDir || getDefaultCloneDir()));
+  const folderName = sanitizeRepoFolderName(repoName, cloneUrl);
+  const repoDir = path.resolve(baseDir, folderName);
+  if (!repoDir.startsWith(`${baseDir}${path.sep}`)) {
+    throw new Error('目标目录路径越界，已拒绝操作。');
+  }
+
+  fs.mkdirSync(baseDir, { recursive: true });
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  const runGit = async (args, cwd = baseDir) => {
+    try {
+      return await execFileAsync('git', args, {
+        cwd,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 120000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+    } catch (err) {
+      const detail = String(err?.stderr || err?.stdout || err?.message || '').trim();
+      const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || 'Git 命令执行失败';
+      throw new Error(firstLine.slice(0, 260));
+    }
+  };
+
+  if (fs.existsSync(repoDir)) {
+    const gitMeta = path.join(repoDir, '.git');
+    if (!fs.existsSync(gitMeta)) {
+      const entries = fs.readdirSync(repoDir);
+      if (entries.length > 0) {
+        throw new Error(`目标路径已存在同名非 Git 文件夹：${repoDir}`);
+      }
+      await runGit(['clone', '--', cloneUrl, repoDir], baseDir);
+      const { stdout: brOut } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoDir).catch(() => ({ stdout: '' }));
+      return {
+        action: 'cloned',
+        repoDir,
+        branch: brOut.trim(),
+        cloneUrl,
+        message: `已克隆到 ${repoDir}`,
+      };
+    }
+
+    await runGit(['fetch', '--all', '--prune'], repoDir);
+    const { stdout: brOut } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoDir).catch(() => ({ stdout: '' }));
+    const { stdout: statusOut } = await runGit(['status', '--porcelain'], repoDir).catch(() => ({ stdout: '' }));
+    const branch = brOut.trim();
+    if (statusOut.trim()) {
+      return {
+        action: 'fetched_dirty',
+        repoDir,
+        branch,
+        cloneUrl,
+        message: `仓库已存在且有未提交改动，已执行 git fetch（跳过 pull 以保护本地修改）`,
+      };
+    }
+    try {
+      await runGit(['pull', '--ff-only'], repoDir);
+      return {
+        action: 'pulled',
+        repoDir,
+        branch,
+        cloneUrl,
+        message: `仓库已存在，已拉取最新代码（${branch || '当前分支'}）`,
+      };
+    } catch {
+      return {
+        action: 'fetched_diverged',
+        repoDir,
+        branch,
+        cloneUrl,
+        message: `仓库已存在且当前分支无法快进合并，已执行 git fetch（请手动处理分支合并）`,
+      };
+    }
+  }
+
+  await runGit(['clone', '--', cloneUrl, repoDir], baseDir);
+  const { stdout: brOut } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoDir).catch(() => ({ stdout: '' }));
+  return {
+    action: 'cloned',
+    repoDir,
+    branch: brOut.trim(),
+    cloneUrl,
+    message: `已克隆到 ${repoDir}`,
+  };
+}
+
+export function openLocalDirectory(dirPath) {
+  const resolved = path.resolve(expandHomePath(dirPath));
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    throw new Error(`目录不存在：${resolved}`);
+  }
+  const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(cmd, [resolved], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
+  return resolved;
 }
 
 function unwrapArray(data) {

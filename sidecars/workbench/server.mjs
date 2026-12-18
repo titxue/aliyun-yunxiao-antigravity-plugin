@@ -19,9 +19,11 @@ import { z } from 'zod';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  cloneOrPullRepository,
   createClientFromConfig,
   getSafeConfigStatus,
   isPlaceholderToken,
+  openLocalDirectory,
   saveEnvConfig,
 } from './yunxiao-client.mjs';
 
@@ -241,6 +243,8 @@ export function createWorkbenchServer() {
         toolsets: z.string().optional(),
         codeupHosts: z.string().optional(),
         enableDailyReport: z.boolean().optional(),
+        cloneDir: z.string().optional(),
+        cloneProtocol: z.enum(['ssh', 'https']).optional(),
         testOnly: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
@@ -269,6 +273,8 @@ export function createWorkbenchServer() {
             toolsets: args.toolsets,
             codeupHosts: args.codeupHosts,
             enableDailyReport: args.enableDailyReport,
+            cloneDir: args.cloneDir,
+            cloneProtocol: args.cloneProtocol,
           });
         }
 
@@ -298,6 +304,8 @@ export function createWorkbenchServer() {
       description: '内部工具：即时保存工作台可选功能开关（如是否启用个人日报看板）到 ~/.yunxiao-plugin.env。',
       inputSchema: {
         enableDailyReport: z.boolean().optional(),
+        cloneDir: z.string().optional(),
+        cloneProtocol: z.enum(['ssh', 'https']).optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -305,6 +313,8 @@ export function createWorkbenchServer() {
       try {
         const savedPath = saveEnvConfig({
           enableDailyReport: typeof args.enableDailyReport === 'boolean' ? args.enableDailyReport : undefined,
+          cloneDir: typeof args.cloneDir === 'string' ? args.cloneDir : undefined,
+          cloneProtocol: typeof args.cloneProtocol === 'string' ? args.cloneProtocol : undefined,
         });
         return appResult(
           {
@@ -314,6 +324,53 @@ export function createWorkbenchServer() {
           },
           '已保存工作台偏好设置'
         );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 4c. App-only: Clone or fast-forward pull repository into local target directory
+  server.registerTool(
+    'yunxiao_app_clone_repository',
+    {
+      title: '拉取或克隆 Codeup 仓库到本地',
+      description: '内部工具：将指定 Codeup 仓库克隆到目标目录（默认用户应用目录），若已存在则执行安全 fetch/pull。',
+      inputSchema: {
+        repoName: z.string(),
+        sshUrl: z.string().optional(),
+        httpUrl: z.string().optional(),
+        webUrl: z.string().optional(),
+        targetDir: z.string().optional(),
+        protocol: z.enum(['ssh', 'https']).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const result = await cloneOrPullRepository({ pluginRoot, ...args });
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 4d. App-only: Open local cloned directory in OS file manager
+  server.registerTool(
+    'yunxiao_app_open_local_dir',
+    {
+      title: '在系统文件管理器打开本地目录',
+      description: '内部工具：打开已克隆的本地仓库文件夹。',
+      inputSchema: {
+        dirPath: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const openedPath = openLocalDirectory(args.dirPath);
+        return appResult({ ok: true, openedPath }, `已打开 ${openedPath}`);
       } catch (err) {
         return appError(err);
       }
