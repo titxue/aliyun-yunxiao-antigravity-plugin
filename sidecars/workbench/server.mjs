@@ -240,6 +240,7 @@ export function createWorkbenchServer() {
         defaultOrgId: z.string().optional(),
         toolsets: z.string().optional(),
         codeupHosts: z.string().optional(),
+        enableDailyReport: z.boolean().optional(),
         testOnly: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
@@ -267,6 +268,7 @@ export function createWorkbenchServer() {
             defaultOrgId: args.defaultOrgId,
             toolsets: args.toolsets,
             codeupHosts: args.codeupHosts,
+            enableDailyReport: args.enableDailyReport,
           });
         }
 
@@ -281,6 +283,36 @@ export function createWorkbenchServer() {
             config: safeConfig,
           },
           args.testOnly ? '连接测试成功' : '令牌验证通过并已保存'
+        );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 4b. App-only: Save UI feature preferences immediately without re-verifying token
+  server.registerTool(
+    'yunxiao_app_save_preferences',
+    {
+      title: '保存工作台功能偏好',
+      description: '内部工具：即时保存工作台可选功能开关（如是否启用个人日报看板）到 ~/.yunxiao-plugin.env。',
+      inputSchema: {
+        enableDailyReport: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const savedPath = saveEnvConfig({
+          enableDailyReport: typeof args.enableDailyReport === 'boolean' ? args.enableDailyReport : undefined,
+        });
+        return appResult(
+          {
+            ok: true,
+            savedPath,
+            config: getSafeConfigStatus(pluginRoot),
+          },
+          '已保存工作台偏好设置'
         );
       } catch (err) {
         return appError(err);

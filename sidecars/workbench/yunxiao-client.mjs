@@ -43,6 +43,7 @@ export function getSafeConfigStatus(pluginRoot = '') {
     defaultOrgId: (cfg.YUNXIAO_ORG_ID || '').trim(),
     toolsets: (cfg.DEVOPS_TOOLSETS || DEFAULT_TOOLSETS).trim(),
     codeupHosts: (cfg.CODEUP_HOSTS || '').trim(),
+    enableDailyReport: /^(1|true|yes|on)$/i.test(String(cfg.YUNXIAO_ENABLE_DAILY_REPORT || '').trim()),
     envFilePath: getEnvFilePath(),
     patConsoleUrl: PAT_CONSOLE_URL,
   };
@@ -90,6 +91,11 @@ export function saveEnvConfig(patch = {}) {
     else delete next.CODEUP_HOSTS;
   }
 
+  if (typeof patch.enableDailyReport === 'boolean') {
+    if (patch.enableDailyReport) next.YUNXIAO_ENABLE_DAILY_REPORT = 'true';
+    else delete next.YUNXIAO_ENABLE_DAILY_REPORT;
+  }
+
   const lines = [
     '# Alibaba Cloud Yunxiao Antigravity Plugin Configuration',
     '# Managed by aliyun-yunxiao Workbench (do NOT commit this file to Git)',
@@ -100,6 +106,7 @@ export function saveEnvConfig(patch = {}) {
     'YUNXIAO_ORG_ID',
     'DEVOPS_TOOLSETS',
     'CODEUP_HOSTS',
+    'YUNXIAO_ENABLE_DAILY_REPORT',
   ];
   const seen = new Set();
   for (const key of orderedKeys) {

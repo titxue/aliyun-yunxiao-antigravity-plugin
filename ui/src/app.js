@@ -834,7 +834,23 @@ function closeWiDetail() {
   state.activeWorkitem = null;
 }
 
+function isDailyEnabled() {
+  return Boolean(state.config?.enableDailyReport);
+}
+
+function syncDailyFeatureVisibility() {
+  const enabled = isDailyEnabled();
+  const tabBtn = $('tab-btn-daily');
+  if (tabBtn) tabBtn.hidden = !enabled;
+  if (!enabled && state.activeTab === 'daily') {
+    setActiveTab('pull-requests');
+  }
+}
+
 function setActiveTab(tabName) {
+  if (tabName === 'daily' && !isDailyEnabled()) {
+    tabName = 'pull-requests';
+  }
   state.activeTab = tabName;
   if (tabName !== 'pull-requests') {
     closeMrDetail();
@@ -917,6 +933,10 @@ function populateSettingsForm() {
   document.querySelectorAll('input[name="toolset"]').forEach((box) => {
     box.checked = allEnabled || activeSet.has(box.value);
   });
+  const dailyToggle = $('cfg-enable-daily');
+  if (dailyToggle) {
+    dailyToggle.checked = isDailyEnabled();
+  }
 }
 
 function showSettingsFeedback(message, isError = false) {
@@ -4332,6 +4352,7 @@ async function hydrateFromBootstrap(data) {
   }
 
   renderHeader();
+  syncDailyFeatureVisibility();
   populateSettingsForm();
 
   if (data.connectionError) {
@@ -4352,7 +4373,7 @@ async function hydrateFromBootstrap(data) {
     await Promise.all(initLoads);
     const postProjectLoads = [];
     if (state.wiProjectId) postProjectLoads.push(loadWorkitems(1));
-    if (state.dailyProjectId) postProjectLoads.push(loadDailyTasks());
+    if (isDailyEnabled() && state.dailyProjectId) postProjectLoads.push(loadDailyTasks());
     if (state.activeTab === 'branches' && state.branchRepoId) postProjectLoads.push(loadBranches(1));
     if (postProjectLoads.length > 0) await Promise.all(postProjectLoads);
   } else {
@@ -4383,6 +4404,7 @@ async function handleSaveOrTestConfig(testOnly = false) {
       defaultOrgId: $('cfg-org-id').value.trim(),
       toolsets: collectSelectedToolsets(),
       codeupHosts: $('cfg-hosts').value.trim(),
+      enableDailyReport: Boolean($('cfg-enable-daily')?.checked),
       testOnly,
     };
 
@@ -4430,7 +4452,7 @@ async function handleSaveOrTestConfig(testOnly = false) {
     await Promise.all(orgLoads);
       const postSaves = [];
       if (state.wiProjectId) postSaves.push(loadWorkitems(1));
-      if (state.dailyProjectId) postSaves.push(loadDailyTasks());
+      if (isDailyEnabled() && state.dailyProjectId) postSaves.push(loadDailyTasks());
       if (postSaves.length > 0) await Promise.all(postSaves);
     }
   } catch (err) {
@@ -4517,6 +4539,33 @@ function bindEvents() {
   $('settings-form').addEventListener('submit', (e) => {
     e.preventDefault();
     handleSaveOrTestConfig(false);
+  });
+  $('cfg-enable-daily')?.addEventListener('change', async (e) => {
+    const toggle = e.currentTarget;
+    const enabled = Boolean(toggle.checked);
+    toggle.disabled = true;
+    try {
+      const res = await callTool('yunxiao_app_save_preferences', { enableDailyReport: enabled });
+      state.config = res.config || { ...(state.config || {}), enableDailyReport: enabled };
+      syncDailyFeatureVisibility();
+      if (enabled && state.selectedOrgId && state.user?.id) {
+        if (state.projects.length === 0) {
+          await loadProjects();
+        }
+        if (state.dailyProjectId) {
+          void loadDailyTasks();
+        }
+      } else if (!enabled) {
+        state.dailyTasks = [];
+        state.dailyServerTotal = 0;
+        updateDailyTabBadge();
+      }
+    } catch (err) {
+      toggle.checked = !enabled;
+      showSettingsFeedback(`保存失败：${err.message}`, true);
+    } finally {
+      toggle.disabled = false;
+    }
   });
   $('btn-test-config').addEventListener('click', () => handleSaveOrTestConfig(true));
   $('btn-clear-token').addEventListener('click', async () => {
@@ -4608,7 +4657,7 @@ function bindEvents() {
     await Promise.all(orgLoads);
     const postOrgLoads = [];
     if (state.wiProjectId) postOrgLoads.push(loadWorkitems(1));
-    if (state.dailyProjectId) postOrgLoads.push(loadDailyTasks());
+    if (isDailyEnabled() && state.dailyProjectId) postOrgLoads.push(loadDailyTasks());
     if (postOrgLoads.length > 0) await Promise.all(postOrgLoads);
   });
 

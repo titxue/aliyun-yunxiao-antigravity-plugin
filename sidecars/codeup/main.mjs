@@ -168,6 +168,7 @@ app.api('/api/yunxiao_app_save_config', async (data = {}) => {
       defaultOrgId: data.defaultOrgId,
       toolsets: data.toolsets,
       codeupHosts: data.codeupHosts,
+      enableDailyReport: typeof data.enableDailyReport === 'boolean' ? data.enableDailyReport : undefined,
     });
   }
 
@@ -177,6 +178,17 @@ app.api('/api/yunxiao_app_save_config', async (data = {}) => {
     savedPath,
     user: verified.user,
     organizations: verified.organizations,
+    config: getSafeConfigStatus(pluginRoot),
+  };
+});
+
+app.api('/api/yunxiao_app_save_preferences', async (data = {}) => {
+  const savedPath = saveEnvConfig({
+    enableDailyReport: typeof data.enableDailyReport === 'boolean' ? data.enableDailyReport : undefined,
+  });
+  return {
+    ok: true,
+    savedPath,
     config: getSafeConfigStatus(pluginRoot),
   };
 });

@@ -74,7 +74,7 @@
             <span>需求/任务</span>
             <span id="tab-wi-count" class="pt-tab-badge">0</span>
           </button>
-          <button class="pt-tab" data-tab="daily" role="tab" aria-current="false" type="button">
+          <button id="tab-btn-daily" class="pt-tab" data-tab="daily" role="tab" aria-current="false" type="button" hidden>
             <span>日报</span>
             <span id="tab-daily-count" class="pt-tab-badge">0</span>
           </button>
@@ -493,6 +493,17 @@
                 </div>
                 <span class="pt-switch">
                   <input type="checkbox" name="toolset" value="project-management" role="switch" checked />
+                  <span class="pt-switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="pt-set-row pt-set-row-toggle">
+                <div class="pt-set-info">
+                  <div class="pt-set-title">个人日报看板（日报）</div>
+                  <div class="pt-set-desc">默认关闭。开启后在顶栏显示「日报」标签页，支持按工作日与法定节假日统计缺写并一键创建本人 Projex 日报任务。</div>
+                </div>
+                <span class="pt-switch">
+                  <input id="cfg-enable-daily" type="checkbox" role="switch" />
                   <span class="pt-switch-track" aria-hidden="true"></span>
                 </span>
               </label>

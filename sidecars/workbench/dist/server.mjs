@@ -21852,6 +21852,7 @@ function getSafeConfigStatus(pluginRoot = "") {
     defaultOrgId: (cfg.YUNXIAO_ORG_ID || "").trim(),
     toolsets: (cfg.DEVOPS_TOOLSETS || DEFAULT_TOOLSETS).trim(),
     codeupHosts: (cfg.CODEUP_HOSTS || "").trim(),
+    enableDailyReport: /^(1|true|yes|on)$/i.test(String(cfg.YUNXIAO_ENABLE_DAILY_REPORT || "").trim()),
     envFilePath: getEnvFilePath(),
     patConsoleUrl: PAT_CONSOLE_URL
   };
@@ -21888,6 +21889,10 @@ function saveEnvConfig(patch = {}) {
     if (cleaned) next.CODEUP_HOSTS = cleaned;
     else delete next.CODEUP_HOSTS;
   }
+  if (typeof patch.enableDailyReport === "boolean") {
+    if (patch.enableDailyReport) next.YUNXIAO_ENABLE_DAILY_REPORT = "true";
+    else delete next.YUNXIAO_ENABLE_DAILY_REPORT;
+  }
   const lines = [
     "# Alibaba Cloud Yunxiao Antigravity Plugin Configuration",
     "# Managed by aliyun-yunxiao Workbench (do NOT commit this file to Git)"
@@ -21897,7 +21902,8 @@ function saveEnvConfig(patch = {}) {
     "YUNXIAO_API_BASE",
     "YUNXIAO_ORG_ID",
     "DEVOPS_TOOLSETS",
-    "CODEUP_HOSTS"
+    "CODEUP_HOSTS",
+    "YUNXIAO_ENABLE_DAILY_REPORT"
   ];
   const seen = /* @__PURE__ */ new Set();
   for (const key of orderedKeys) {
@@ -23595,6 +23601,7 @@ function createWorkbenchServer() {
         defaultOrgId: external_exports.string().optional(),
         toolsets: external_exports.string().optional(),
         codeupHosts: external_exports.string().optional(),
+        enableDailyReport: external_exports.boolean().optional(),
         testOnly: external_exports.boolean().optional()
       },
       _meta: APP_ONLY_META
@@ -23618,7 +23625,8 @@ function createWorkbenchServer() {
             apiBase,
             defaultOrgId: args.defaultOrgId,
             toolsets: args.toolsets,
-            codeupHosts: args.codeupHosts
+            codeupHosts: args.codeupHosts,
+            enableDailyReport: args.enableDailyReport
           });
         }
         const safeConfig = getSafeConfigStatus(pluginRoot);
@@ -23632,6 +23640,34 @@ function createWorkbenchServer() {
             config: safeConfig
           },
           args.testOnly ? "\u8FDE\u63A5\u6D4B\u8BD5\u6210\u529F" : "\u4EE4\u724C\u9A8C\u8BC1\u901A\u8FC7\u5E76\u5DF2\u4FDD\u5B58"
+        );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_save_preferences",
+    {
+      title: "\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u529F\u80FD\u504F\u597D",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5373\u65F6\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u53EF\u9009\u529F\u80FD\u5F00\u5173\uFF08\u5982\u662F\u5426\u542F\u7528\u4E2A\u4EBA\u65E5\u62A5\u770B\u677F\uFF09\u5230 ~/.yunxiao-plugin.env\u3002",
+      inputSchema: {
+        enableDailyReport: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const savedPath = saveEnvConfig({
+          enableDailyReport: typeof args.enableDailyReport === "boolean" ? args.enableDailyReport : void 0
+        });
+        return appResult(
+          {
+            ok: true,
+            savedPath,
+            config: getSafeConfigStatus(pluginRoot)
+          },
+          "\u5DF2\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u504F\u597D\u8BBE\u7F6E"
         );
       } catch (err) {
         return appError(err);
