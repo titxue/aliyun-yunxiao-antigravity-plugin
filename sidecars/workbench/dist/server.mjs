@@ -21972,9 +21972,11 @@ function normalizeChangeRequest(raw, orgId = "") {
   const localId = String(raw.localId || raw.local_id || raw.iid || "");
   const rawState = String(raw.status || raw.state || "OPENED").toUpperCase();
   let state = "opened";
-  if (rawState.includes("MERGE")) state = "merged";
+  if (rawState === "MERGED") state = "merged";
   else if (rawState.includes("CLOSE")) state = "closed";
   const reviewers = Array.isArray(raw.reviewers) ? raw.reviewers.map((r) => ({
+    userId: String(r.userId || ""),
+    avatarUrl: String(r.avatarUrl || r.avatar || ""),
     name: String(r.name || r.username || ""),
     hasReviewed: Boolean(r.hasReviewed || r.reviewOpinionStatus === "PASS"),
     status: String(r.reviewOpinionStatus || r.status || "")
@@ -22008,7 +22010,10 @@ function normalizeChangeRequest(raw, orgId = "") {
     updatedAt: String(raw.updatedAt || raw.updateTime || raw.updated_at || ""),
     webUrl: String(raw.detailUrl || raw.webUrl || raw.web_url || ""),
     commentCount: Number(raw.commentCount ?? raw.totalCommentCount ?? 0),
-    hasConflict: Boolean(raw.hasConflict || raw.mergeStatus === "CANNOT_BE_MERGED"),
+    hasConflict: Boolean(raw.hasConflict || raw.conflictCheckStatus === "HAS_CONFLICT"),
+    conflictCheckStatus: raw.conflictCheckStatus || "",
+    requirementsPassed: raw.allRequirementsPass === true,
+    canMerge: rawState === "TO_BE_MERGED" && raw.allRequirementsPass === true && raw.conflictCheckStatus === "NO_CONFLICT" && !raw.hasConflict && raw.mergeStatus !== "CANNOT_BE_MERGED",
     sourceCommitId: String(raw.sourceCommitId || raw.headCommitId || ""),
     targetCommitId: String(raw.targetCommitId || raw.baseCommitId || ""),
     reviewers,
@@ -22479,6 +22484,63 @@ var YunxiaoApiClient = class {
       `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests/${encodeURIComponent(localId)}`
     );
     return normalizeChangeRequest(raw?.result || raw, orgId);
+  }
+  // Inline Codeup thumbnails for local canvas rendering. Do not forward the API token.
+  async getChangeRequestForDisplay(args) {
+    const detail = await this.getChangeRequest(args);
+    await Promise.all(detail.reviewers.map(async (reviewer) => {
+      if (!/^https:\/\/tcs-devops\.aliyuncs\.com\/thumbnail\/[\w-]+\/w\/200\/h\/200$/.test(reviewer.avatarUrl)) return;
+      try {
+        const response = await fetch(reviewer.avatarUrl, {
+          redirect: "error",
+          signal: AbortSignal.timeout(1500)
+        });
+        if (response.ok && response.headers.get("content-type") === "image/jpeg") {
+          const bytes = Buffer.from(await response.arrayBuffer());
+          reviewer.avatarUrl = "data:image/jpeg;base64," + bytes.toString("base64");
+        }
+      } catch {
+      }
+    }));
+    return detail;
+  }
+  async performMrAction(args) {
+    const { orgId, repositoryId, localId, action, expectedUpdate, targetBranch } = args;
+    const mr = await this.getChangeRequest(args);
+    if (mr.state !== "opened" || mr.targetBranch !== targetBranch || !expectedUpdate || mr.updatedAt !== expectedUpdate) {
+      throw new Error("MR \u5DF2\u66F4\u65B0\uFF0C\u8BF7\u5237\u65B0\u8BE6\u60C5\u540E\u91CD\u65B0\u786E\u8BA4\u3002");
+    }
+    const base = `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests/${encodeURIComponent(localId)}`;
+    let endpoint;
+    let body;
+    if (action === "addReviewers") {
+      const existing = mr.reviewers.map((r) => r.userId);
+      if (existing.includes("") || !Array.isArray(args.userIds) || !args.userIds.length || args.userIds.some((id) => typeof id !== "string" || !id.trim())) {
+        throw new Error("\u8BF7\u68C0\u67E5\u8BC4\u5BA1\u4EBA\u4FE1\u606F\u3002");
+      }
+      endpoint = "/person/REVIEWER";
+      body = { userIds: [.../* @__PURE__ */ new Set([...existing, ...args.userIds])] };
+    } else if (action === "approve" || action === "reject") {
+      endpoint = "/review";
+      body = { reviewOpinion: action === "approve" ? "PASS" : "NOT_PASS" };
+      if (args.comment?.trim()) body.reviewComment = args.comment.trim();
+    } else if (action === "merge") {
+      if (!mr.canMerge) throw new Error("\u4E91\u6548\u5408\u5E76\u68C0\u67E5\u5C1A\u672A\u901A\u8FC7\uFF0C\u8BF7\u5237\u65B0\u8BE6\u60C5\u3002");
+      if (!args.mergeMessage?.trim()) throw new Error("\u8BF7\u586B\u5199\u5408\u5E76\u63D0\u4EA4\u6807\u9898\u3002");
+      endpoint = "/merge";
+      body = {
+        mergeType: "no-fast-forward",
+        mergeMessage: args.mergeMessage.trim(),
+        removeSourceBranch: args.removeSourceBranch === true
+      };
+    } else {
+      throw new Error("\u672A\u77E5\u7684 MR \u64CD\u4F5C\u3002");
+    }
+    const result = await this.request(base + endpoint, { method: "POST", body });
+    if (!result || result.result === false || result.success === false || result.errorCode) {
+      throw new Error(result?.errorMessage || "\u4E91\u6548\u672A\u786E\u8BA4\u64CD\u4F5C\u7ED3\u679C\uFF0C\u8BF7\u5237\u65B0\u8BE6\u60C5\u6838\u5BF9\u3002");
+    }
+    return { ok: true };
   }
   async listChangeRequestComments({ orgId, repositoryId, localId }) {
     if (!orgId || !repositoryId || !localId) return [];
@@ -23296,7 +23358,7 @@ function createWorkbenchServer() {
       description: "GitHub \u98CE\u683C\u7684\u963F\u91CC\u4E91\u6548 Codeup \u53EF\u89C6\u5316\u5DE5\u4F5C\u53F0\uFF0C\u542B\u4EE4\u724C\u914D\u7F6E\u3001MR \u770B\u677F\u3001\u4EE3\u7801\u4ED3\u5E93\u4E0E\u5206\u652F\u7BA1\u7406\u3002",
       mimeType: APP_MIME_TYPE,
       _meta: {
-        ui: { prefersBorder: false },
+        ui: { prefersBorder: false, csp: { resourceDomains: ["https://tcs-devops.aliyuncs.com"] } },
         "com.google.antigravity/ui": { scrollable: false }
       }
     },
@@ -23309,7 +23371,7 @@ function createWorkbenchServer() {
             mimeType: APP_MIME_TYPE,
             text: html,
             _meta: {
-              ui: { prefersBorder: false },
+              ui: { prefersBorder: false, csp: { resourceDomains: ["https://tcs-devops.aliyuncs.com"] } },
               "com.google.antigravity/ui": { scrollable: false }
             }
           }
@@ -23509,10 +23571,38 @@ function createWorkbenchServer() {
       try {
         const client = createClientFromConfig(pluginRoot);
         const [detail, comments] = await Promise.all([
-          client.getChangeRequest(args),
+          client.getChangeRequestForDisplay(args),
           client.listChangeRequestComments(args).catch(() => [])
         ]);
         return appResult({ ok: true, detail, comments }, `Loaded MR !${args.localId}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_mr_action",
+    {
+      title: "\u5904\u7406\u5408\u5E76\u8BF7\u6C42",
+      description: "\u5DE5\u4F5C\u53F0\u786E\u8BA4\u540E\u6DFB\u52A0\u8BC4\u5BA1\u4EBA\u3001\u63D0\u4EA4\u8BC4\u5BA1\u6216\u5408\u5E76 MR\u3002",
+      inputSchema: {
+        orgId: external_exports.string(),
+        repositoryId: external_exports.string(),
+        localId: external_exports.string(),
+        action: external_exports.enum(["addReviewers", "approve", "reject", "merge"]),
+        expectedUpdate: external_exports.string(),
+        targetBranch: external_exports.string(),
+        userIds: external_exports.array(external_exports.string()).optional(),
+        comment: external_exports.string().optional(),
+        mergeMessage: external_exports.string().optional(),
+        removeSourceBranch: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args) => {
+      try {
+        const result = await createClientFromConfig(pluginRoot).performMrAction(args);
+        return appResult(result, `\u5DF2\u63D0\u4EA4 MR !${args.localId} \u64CD\u4F5C`);
       } catch (err) {
         return appError(err);
       }

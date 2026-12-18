@@ -145,7 +145,7 @@ export function createWorkbenchServer() {
       description: 'GitHub 风格的阿里云效 Codeup 可视化工作台，含令牌配置、MR 看板、代码仓库与分支管理。',
       mimeType: APP_MIME_TYPE,
       _meta: {
-        ui: { prefersBorder: false },
+        ui: { prefersBorder: false, csp: { resourceDomains: ['https://tcs-devops.aliyuncs.com'] } },
         'com.google.antigravity/ui': { scrollable: false },
       },
     },
@@ -158,7 +158,7 @@ export function createWorkbenchServer() {
             mimeType: APP_MIME_TYPE,
             text: html,
             _meta: {
-              ui: { prefersBorder: false },
+              ui: { prefersBorder: false, csp: { resourceDomains: ['https://tcs-devops.aliyuncs.com'] } },
               'com.google.antigravity/ui': { scrollable: false },
             },
           },
@@ -385,10 +385,34 @@ export function createWorkbenchServer() {
       try {
         const client = createClientFromConfig(pluginRoot);
         const [detail, comments] = await Promise.all([
-          client.getChangeRequest(args),
+          client.getChangeRequestForDisplay(args),
           client.listChangeRequestComments(args).catch(() => []),
         ]);
         return appResult({ ok: true, detail, comments }, `Loaded MR !${args.localId}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'yunxiao_app_mr_action',
+    {
+      title: '处理合并请求',
+      description: '工作台确认后添加评审人、提交评审或合并 MR。',
+      inputSchema: {
+        orgId: z.string(), repositoryId: z.string(), localId: z.string(),
+        action: z.enum(['addReviewers', 'approve', 'reject', 'merge']),
+        expectedUpdate: z.string(), targetBranch: z.string(),
+        userIds: z.array(z.string()).optional(), comment: z.string().optional(),
+        mergeMessage: z.string().optional(), removeSourceBranch: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const result = await createClientFromConfig(pluginRoot).performMrAction(args);
+        return appResult(result, `已提交 MR !${args.localId} 操作`);
       } catch (err) {
         return appError(err);
       }

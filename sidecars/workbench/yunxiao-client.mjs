@@ -181,11 +181,13 @@ function normalizeChangeRequest(raw, orgId = '') {
   const localId = String(raw.localId || raw.local_id || raw.iid || '');
   const rawState = String(raw.status || raw.state || 'OPENED').toUpperCase();
   let state = 'opened';
-  if (rawState.includes('MERGE')) state = 'merged';
+  if (rawState === 'MERGED') state = 'merged';
   else if (rawState.includes('CLOSE')) state = 'closed';
 
   const reviewers = Array.isArray(raw.reviewers)
     ? raw.reviewers.map((r) => ({
+        userId: String(r.userId || ''),
+        avatarUrl: String(r.avatarUrl || r.avatar || ''),
         name: String(r.name || r.username || ''),
         hasReviewed: Boolean(r.hasReviewed || r.reviewOpinionStatus === 'PASS'),
         status: String(r.reviewOpinionStatus || r.status || ''),
@@ -236,7 +238,11 @@ function normalizeChangeRequest(raw, orgId = '') {
     updatedAt: String(raw.updatedAt || raw.updateTime || raw.updated_at || ''),
     webUrl: String(raw.detailUrl || raw.webUrl || raw.web_url || ''),
     commentCount: Number(raw.commentCount ?? raw.totalCommentCount ?? 0),
-    hasConflict: Boolean(raw.hasConflict || raw.mergeStatus === 'CANNOT_BE_MERGED'),
+    hasConflict: Boolean(raw.hasConflict || raw.conflictCheckStatus === 'HAS_CONFLICT'),
+    conflictCheckStatus: raw.conflictCheckStatus || '',
+    requirementsPassed: raw.allRequirementsPass === true,
+    canMerge: rawState === 'TO_BE_MERGED' && raw.allRequirementsPass === true &&
+      raw.conflictCheckStatus === 'NO_CONFLICT' && !raw.hasConflict && raw.mergeStatus !== 'CANNOT_BE_MERGED',
     sourceCommitId: String(raw.sourceCommitId || raw.headCommitId || ''),
     targetCommitId: String(raw.targetCommitId || raw.baseCommitId || ''),
     reviewers,
@@ -811,6 +817,66 @@ export class YunxiaoApiClient {
       `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests/${encodeURIComponent(localId)}`
     );
     return normalizeChangeRequest(raw?.result || raw, orgId);
+  }
+
+  // Inline Codeup thumbnails for local canvas rendering. Do not forward the API token.
+  async getChangeRequestForDisplay(args) {
+    const detail = await this.getChangeRequest(args);
+    await Promise.all(detail.reviewers.map(async reviewer => {
+      if (!/^https:\/\/tcs-devops\.aliyuncs\.com\/thumbnail\/[\w-]+\/w\/200\/h\/200$/.test(reviewer.avatarUrl)) return;
+      try {
+        const response = await fetch(reviewer.avatarUrl, {
+          redirect: 'error', signal: AbortSignal.timeout(1500),
+        });
+        if (response.ok && response.headers.get('content-type') === 'image/jpeg') {
+          const bytes = Buffer.from(await response.arrayBuffer());
+          reviewer.avatarUrl = 'data:image/jpeg;base64,' + bytes.toString('base64');
+        }
+      } catch {
+        // Keep the original URL if the thumbnail service is slow or unavailable.
+      }
+    }));
+    return detail;
+  }
+
+  async performMrAction(args) {
+    const { orgId, repositoryId, localId, action, expectedUpdate, targetBranch } = args;
+    const mr = await this.getChangeRequest(args);
+    if (mr.state !== 'opened' || mr.targetBranch !== targetBranch ||
+        !expectedUpdate || mr.updatedAt !== expectedUpdate) {
+      throw new Error('MR 已更新，请刷新详情后重新确认。');
+    }
+    const base = `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories/${encodeURIComponent(repositoryId)}/changeRequests/${encodeURIComponent(localId)}`;
+    let endpoint;
+    let body;
+    if (action === 'addReviewers') {
+      const existing = mr.reviewers.map(r => r.userId);
+      if (existing.includes('') || !Array.isArray(args.userIds) || !args.userIds.length ||
+          args.userIds.some(id => typeof id !== 'string' || !id.trim())) {
+        throw new Error('请检查评审人信息。');
+      }
+      endpoint = '/person/REVIEWER';
+      body = { userIds: [...new Set([...existing, ...args.userIds])] };
+    } else if (action === 'approve' || action === 'reject') {
+      endpoint = '/review';
+      body = { reviewOpinion: action === 'approve' ? 'PASS' : 'NOT_PASS' };
+      if (args.comment?.trim()) body.reviewComment = args.comment.trim();
+    } else if (action === 'merge') {
+      if (!mr.canMerge) throw new Error('云效合并检查尚未通过，请刷新详情。');
+      if (!args.mergeMessage?.trim()) throw new Error('请填写合并提交标题。');
+      endpoint = '/merge';
+      body = {
+        mergeType: 'no-fast-forward', mergeMessage: args.mergeMessage.trim(),
+        removeSourceBranch: args.removeSourceBranch === true,
+      };
+    } else {
+      throw new Error('未知的 MR 操作。');
+    }
+    const result = await this.request(base + endpoint, { method: 'POST', body });
+    if (!result || result.result === false || result.success === false || result.errorCode) {
+      throw new Error(result?.errorMessage || '云效未确认操作结果，请刷新详情核对。');
+    }
+    return { ok: true };
   }
 
   async listChangeRequestComments({ orgId, repositoryId, localId }) {

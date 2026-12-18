@@ -39,6 +39,7 @@ async function loadRequests(client, orgId, paths, earliest) {
       if (!paths.has(path)) continue;
       requests.push({
         host: url.hostname, path, branch: mr.sourceBranch, state: mr.state,
+        orgId, repositoryId: mr.projectId,
         updated: Date.parse(mr.updatedAt),
         id: mr.localId, title: mr.title, target: mr.targetBranch, url: url.href,
       });

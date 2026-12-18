@@ -60,6 +60,65 @@ export function mountConversationMrs() {
     return svg;
   }
 
+  let cancelNavigation;
+  function openInSidePanel(mr) {
+    const panel = document.querySelector('[data-testid="overview-panel"]');
+    const plugins = panel?.querySelector('[data-testid="overview-panel-row-plugins"]');
+    const tab = document.querySelector('[data-tab-id="sidecar__aliyun-yunxiao/codeup__/"]');
+    const conversation = location.pathname;
+    cancelNavigation?.();
+    // Let the native panel manager restore the conversation's split and tabs.
+    const menuItem = '[data-testid="plugins-submenu-item"][data-sidecar-id="aliyun-yunxiao/codeup"]';
+    const menuObserver = new MutationObserver(selectPlugin);
+    function selectPlugin() {
+      const item = document.querySelector(menuItem);
+      if (!item || location.pathname !== conversation) return;
+      menuObserver.disconnect();
+      item.click();
+    }
+    if (tab && document.querySelector('[data-testid="side-panel-sash"]')) {
+      tab.click();
+      if (document.querySelector('[data-testid="overview-panel-host-overlay"]')) {
+        document.querySelector('[data-testid="toggle-overview-panel"]')?.click();
+      }
+    } else if (plugins) {
+      menuObserver.observe(document.body, { childList: true, subtree: true });
+      plugins.click();
+      selectPlugin();
+    } else {
+      return;
+    }
+    const request = {
+      type: 'yunxiao-open-mr', requestId: crypto.randomUUID(),
+      orgId: mr.orgId, repositoryId: mr.repositoryId, localId: mr.id,
+    };
+    // The full-page workbench can stay mounted in a hidden urlSync frame.
+    let target;
+    function send() {
+      if (location.pathname !== conversation) return cancelNavigation();
+      const iframe = document.querySelector(
+        '[data-sidecar-id="aliyun-yunxiao/codeup"][data-visible="true"] iframe:not([src*="urlSync"])'
+      );
+      if (!iframe?.src.startsWith('plugin://aliyun-yunxiao--codeup-')) return;
+      target = iframe.contentWindow;
+      target?.postMessage(request, '*');
+    }
+    function received(event) {
+      if (event.source === target && event.data?.type === 'yunxiao-mr-received' &&
+          event.data.requestId === request.requestId) cancelNavigation();
+    }
+    const retry = setInterval(send, 250);
+    const timeout = setTimeout(() => cancelNavigation(), 20000);
+    cancelNavigation = () => {
+      menuObserver.disconnect();
+      clearInterval(retry);
+      clearTimeout(timeout);
+      window.removeEventListener('message', received);
+    };
+    window.addEventListener('message', received);
+    send();
+  }
+
   function mrLink(mr, compact) {
     const link = document.createElement('a');
     link.href = mr.url;
@@ -72,7 +131,12 @@ export function mountConversationMrs() {
       'flex w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-secondary-foreground hover:bg-secondary';
     link.append(icon(mr.state));
     if (compact) link.tabIndex = -1;
-    link.addEventListener('click', event => event.stopPropagation());
+    link.addEventListener('click', event => {
+      event.stopPropagation();
+      if (compact || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openInSidePanel(mr);
+    });
     if (!compact) {
       const number = document.createElement('strong');
       number.textContent = '!' + mr.id;
@@ -146,6 +210,7 @@ export function mountConversationMrs() {
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-cascade-id'] });
 
   function dispose() {
+    cancelNavigation?.();
     alignment.remove();
     clearTimeout(expiry);
     controller.abort();

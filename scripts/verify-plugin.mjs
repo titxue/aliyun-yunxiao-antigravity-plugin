@@ -14,7 +14,7 @@ import {
   extractWorkItemIds,
   parseCodeupRemoteUrl,
 } from '../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
-import { maskToken, stripRichTextToPlain } from '../sidecars/workbench/yunxiao-client.mjs';
+import { maskToken, stripRichTextToPlain, YunxiaoApiClient } from '../sidecars/workbench/yunxiao-client.mjs';
 import { evaluateGitPushSafety } from './git-safety-hook.mjs';
 import { matchRequests } from '../sidecars/codeup/conversation-mrs.mjs';
 
@@ -114,6 +114,46 @@ async function runMcpSession(command, args, stepsFn) {
 
 async function main() {
   console.log('Running aliyun-yunxiao plugin verification (Phase 1 + Phase 2)...\n');
+
+  await check('MR writes preserve reviewers and check status and version before submission', async () => {
+    const client = new YunxiaoApiClient();
+    const raw = {
+      status: 'UNDER_REVIEW', targetBranch: 'main', updateTime: 'v1',
+      conflictCheckStatus: 'NO_CONFLICT', allRequirementsPass: false,
+      reviewers: [{ userId: 'first', reviewOpinionStatus: 'NOT_PASS', hasReviewed: true }],
+    };
+    const writes = [];
+    client.request = async (path, options) => {
+      if (!options) return raw;
+      writes.push({ path, ...options });
+      return { result: true };
+    };
+    const args = {
+      orgId: 'org', repositoryId: '1', localId: '2', expectedUpdate: 'v1', targetBranch: 'main',
+    };
+    const run = (action, extra = {}) => client.performMrAction({ ...args, action, ...extra });
+    await run('addReviewers', { userIds: ['first', 'second'] });
+    assert.deepEqual(writes[0].body.userIds, ['first', 'second']);
+    assert.ok(writes[0].path.endsWith('/person/REVIEWER'));
+    await run('approve', { comment: 'ok' });
+    await run('reject');
+    assert.deepEqual(writes[1].body, { reviewOpinion: 'PASS', reviewComment: 'ok' });
+    assert.deepEqual(writes[2].body, { reviewOpinion: 'NOT_PASS' });
+    await assert.rejects(run('merge', { mergeMessage: 'merge' }));
+    raw.status = 'TO_BE_MERGED';
+    raw.allRequirementsPass = true;
+    assert.equal((await client.getChangeRequest(args)).state, 'opened');
+    await run('merge', { mergeMessage: 'merge' });
+    assert.deepEqual(writes[3].body, {
+      mergeType: 'no-fast-forward', mergeMessage: 'merge', removeSourceBranch: false,
+    });
+    raw.conflictCheckStatus = 'HAS_CONFLICT';
+    await assert.rejects(run('merge', { mergeMessage: 'merge' }));
+    await assert.rejects(run('approve', { expectedUpdate: 'v0' }));
+    raw.status = 'MERGED';
+    await assert.rejects(run('approve'));
+    assert.equal(writes.length, 4);
+  });
 
   await check('conversation MRs respect repository, branch, session time and open priority', () => {
     const workspace = { host: 'codeup.aliyun.com', path: 'org/team/app', branch: 'feat/a', created: 10 };

@@ -1852,6 +1852,57 @@ code {
   user-select: none;
 }
 
+#mr-action-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--pt-border);
+  overflow-wrap: anywhere;
+}
+#mr-action-form .pt-toolbar { justify-content: flex-end; }
+#mr-action-form label .pt-text-input, #mr-action-form textarea { margin-top: 6px; }
+.mr-reviewer {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pt-fg-sec);
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+}
+.mr-reviewer-name { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mr-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mr-avatar img, .mr-avatar canvas {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+.mr-verdict {
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 12px;
+  height: 12px;
+  box-shadow: 0 0 0 1.5px var(--pt-card);
+  border-radius: 50%;
+  background: #788394;
+}
+.mr-verdict.passed { background: #22b455; }
+.mr-verdict.rejected { background: #dc4242; }
+#mr-review { border-top: 1px solid var(--pt-border); }
+#mr-review .pt-inline-status { margin: 0; }
+#mr-action-form .pt-dd-wrap { max-width: 420px; }
+
 /* ==================== Container Responsive Rules ==================== */
 #view-settings { width: min(100%, 880px); margin-inline: auto; }
 .mr-branches { display: contents; }

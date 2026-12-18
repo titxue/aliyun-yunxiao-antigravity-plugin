@@ -94,7 +94,7 @@ const app = isSidecarRuntime ? null : new App({ name: 'aliyun-yunxiao-workbench'
 const $ = (id) => document.getElementById(id);
 
 /* ==================== Powertools Custom Pill Select Popover ==================== */
-const ptSelectControllers = new Map();
+const ptSelectControllers = new WeakMap();
 let activePtMenu = null;
 
 function closeActivePtMenu(restoreFocus = false) {
@@ -806,6 +806,7 @@ function renderHeader() {
 }
 
 function closeMrDetail() {
+  if (activePtMenu?.selectEl.id === 'mr-reviewer-picker') closeActivePtMenu();
   $('mr-drawer').hidden = true;
   $('mr-list-pane').hidden = false;
   state.activeMr = null;
@@ -3104,7 +3105,208 @@ function renderCommitsTab() {
   `;
 }
 
-async function openMrDrawer(mr) {
+function fitReviewerAvatar(img) {
+  if (!img.src.startsWith('data:image/jpeg;') || img.naturalWidth !== 200 || img.naturalHeight !== 200) return;
+  const size = img.naturalWidth;
+  const source = document.createElement('canvas');
+  source.width = source.height = size;
+  const ctx = source.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  const pixels = ctx.getImageData(0, 0, size, size);
+  const data = pixels.data;
+  const queue = [];
+
+  // Follow only near-white areas connected to the perimeter. Fade the JPEG
+  // transition pixels, leaving interior highlights and dark contours intact.
+  function visit(index) {
+    const i = index * 4;
+    if (data[i + 3] !== 255) return;
+    const tone = Math.min(data[i], data[i + 1], data[i + 2] + 12);
+    if (tone < 183) return;
+    data[i + 3] = Math.max(0, (247 - tone) * 3.9);
+    if (tone >= 221) queue.push(index);
+  }
+  for (let n = 0; n < size; n++) {
+    visit(n);
+    visit(n * size);
+    visit((n + 1) * size - 1);
+    visit((size - 1) * size + n);
+  }
+  if (queue.length < size * 3) return;
+  for (const index of queue) {
+    if (index % size) visit(index - 1);
+    if (index % size !== size - 1) visit(index + 1);
+    if (index >= size) visit(index - size);
+    if (index < size * (size - 1)) visit(index + size);
+  }
+  if (queue.length > size * size * 0.95) return;
+  ctx.putImageData(pixels, 0, 0);
+
+  const result = document.createElement('canvas');
+  result.width = result.height = Math.round((img.clientWidth || 22) * window.devicePixelRatio);
+  const out = result.getContext('2d');
+  out.imageSmoothingQuality = 'high';
+  out.drawImage(source, 0, 0, result.width, result.height);
+  img.replaceWith(result);
+}
+
+function reviewerHtml(reviewer) {
+  const name = reviewer.name.trim() || '未知用户';
+  const passed = reviewer.status === 'PASS';
+  const rejected = reviewer.status === 'NOT_PASS';
+  const status = passed ? '已通过' : rejected ? '不通过' : '待评审';
+  const mark = passed ? 'M3 8l3 3 7-7' : rejected ? 'M4 4l8 8M12 4l-8 8' : 'M8 4v4l3 2';
+  return `<span class="mr-reviewer" title="${escapeHtml(name)} · ${status}">
+    <span class="mr-avatar">
+      <span aria-hidden="true">${escapeHtml(Array.from(name)[0].toUpperCase())}</span>
+      ${/^(https:\/\/|data:image\/jpeg;base64,)/i.test(reviewer.avatarUrl) ? `<img hidden data-src="${escapeHtml(reviewer.avatarUrl)}" alt="" referrerpolicy="no-referrer">` : ''}
+      <svg class="mr-verdict ${passed ? 'passed' : rejected ? 'rejected' : ''}" role="img" aria-label="${status}" viewBox="0 0 16 16">
+        <path d="${mark}" fill="none" stroke="white" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </span>
+    <span class="mr-reviewer-name">${escapeHtml(name)}</span>
+  </span>`;
+}
+
+function bindMrActions(mr, detail) {
+  const actions = $('mr-actions');
+  const form = $('mr-action-form');
+  const orgId = mr.organizationId || state.selectedOrgId;
+  const identity = { orgId, repositoryId: mr.projectId, localId: mr.localId };
+  const mine = detail.reviewers.find(r => r.userId === state.user?.id);
+  const approved = mine?.status === 'PASS';
+  const labels = { addReviewers: '添加评审人', approve: '通过评审', reject: '不通过', merge: '合并' };
+  const refresh = async () => {
+    const result = await callTool('yunxiao_app_get_change_request', identity);
+    if (state.activeMr !== mr) return;
+    const next = { ...mr, ...result.detail, projectId: mr.projectId, organizationId: orgId };
+    const scrollTop = $('pt-content').scrollTop;
+    const opening = openMrDrawer(next, result);
+    $('pt-content').scrollTop = scrollTop;
+    await opening;
+  };
+  const status = detail.canMerge ? '允许合并' : detail.hasConflict ? '存在代码冲突' :
+    !detail.requirementsPassed ? '合并条件未满足' : '等待云效合并检查';
+  actions.innerHTML = `
+    ${detail.state === 'opened' ? `
+      <button type="button" class="pt-btn pt-btn-sm" data-action="addReviewers">＋ 添加评审人</button>
+      <button type="button" class="pt-btn pt-btn-sm" data-action="reject">不通过</button>
+      <button type="button" class="pt-btn pt-btn-sm" data-action="approve" ${approved ? 'disabled' : ''}>${approved ? '已通过' : '通过'}</button>
+      <button type="button" class="pt-btn pt-btn-primary pt-btn-sm" data-action="merge" ${detail.canMerge ? '' : 'disabled'}>合并</button>
+    ` : ''}
+  `;
+  if (detail.state === 'opened') {
+    $('mr-merge-status').textContent = status;
+    $('mr-merge-status').className = detail.canMerge ? 'pt-inline-status is-success' : 'pt-muted';
+  }
+  let action;
+  actions.onclick = async event => {
+    const button = event.target.closest('[data-action]');
+    if (!button || button.disabled) return;
+    action = button.dataset.action;
+    form.hidden = true;
+    const merge = action === 'merge';
+    const adding = action === 'addReviewers';
+    const heading = merge ? '合并到 ' + detail.targetBranch : labels[action];
+    form.innerHTML = `
+      ${adding ? `
+        <select id="mr-reviewer-picker" aria-label="选择评审人" disabled><option value="">正在加载成员…</option></select>
+        <div class="pt-linked-chips" hidden></div>
+      ` : merge ? `
+        <label>提交标题<input name="subject" class="pt-text-input" required maxlength="256" /></label>
+        <label>提交信息<textarea name="message" class="pt-textarea" rows="3"></textarea></label>
+        <label><input name="remove" type="checkbox"> 合并后删除源分支 ${escapeHtml(detail.sourceBranch)}</label>
+      ` : `
+        <label>评审意见（可选）<textarea name="comment" class="pt-textarea" rows="3"></textarea></label>
+      `}
+      <div class="pt-toolbar">
+        <button type="button" class="pt-btn pt-btn-sm">取消</button>
+        <button type="submit" class="pt-btn pt-btn-primary pt-btn-sm" ${adding ? 'disabled' : ''}>确认${escapeHtml(heading)}</button>
+      </div>`;
+    form.hidden = false;
+    form.querySelector('[type=button]').onclick = () => { form.hidden = true; };
+    if (merge) {
+      form.elements.subject.value = `Merge #${mr.localId} into ${detail.targetBranch} from ${detail.sourceBranch}`;
+      form.elements.message.value = detail.title;
+    }
+    if (adding) {
+      const picker = $('mr-reviewer-picker');
+      const chips = form.querySelector('.pt-linked-chips');
+      enhancePtSelect(picker, { wrapClass: 'is-full', searchThreshold: 0 });
+      const members = await ensureOrgMembersLoaded();
+      if (!picker.isConnected) return;
+      const available = members.filter(m => !detail.reviewers.some(r => r.userId === m.id));
+      const selected = new Set();
+      function renderPicker() {
+        const remaining = available.filter(m => !selected.has(m.id));
+        picker.disabled = !remaining.length;
+        const empty = members.length ? '没有可添加的成员' : '未获取到组织成员，请检查权限';
+        picker.replaceChildren(new Option(remaining.length ? '选择评审人，可搜索姓名或邮箱' : empty, ''));
+        for (const member of remaining) {
+          picker.add(new Option([member.name, member.email].filter(Boolean).join(' · '), member.id));
+        }
+        refreshPtSelect(picker);
+        chips.hidden = !selected.size;
+        chips.innerHTML = available.filter(m => selected.has(m.id)).map(m => `
+          <span class="pt-linked-chip">
+            <input type="hidden" name="member" value="${escapeHtml(m.id)}">
+            <span class="pt-linked-chip-label">${escapeHtml(m.name)}</span>
+            <button type="button" class="pt-linked-chip-rm" data-remove="${escapeHtml(m.id)}" aria-label="移除 ${escapeHtml(m.name)}">×</button>
+          </span>`).join('');
+        form.querySelector('[type=submit]').disabled = !selected.size;
+      }
+      picker.onchange = () => {
+        if (picker.value) selected.add(picker.value);
+        renderPicker();
+      };
+      chips.onclick = event => {
+        const remove = event.target.closest('[data-remove]');
+        if (remove) selected.delete(remove.dataset.remove);
+        renderPicker();
+      };
+      renderPicker();
+    }
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (form.hidden || form.inert || state.activeMr !== mr) return;
+    const data = new FormData(form);
+    const args = { ...identity, action, expectedUpdate: detail.updatedAt, targetBranch: detail.targetBranch };
+    if (action === 'merge') {
+      if (!data.get('subject').trim()) return showErrorNotice('请填写提交标题。');
+      args.mergeMessage = data.get('subject').trim() + '\n\n' + data.get('message').trim();
+      args.removeSourceBranch = data.has('remove');
+    } else if (action === 'addReviewers') {
+      args.userIds = data.getAll('member');
+      if (!args.userIds.length) return;
+    } else {
+      args.comment = data.get('comment');
+    }
+    form.inert = actions.inert = true;
+    const submit = form.querySelector('[type=submit]');
+    submit.textContent = '提交中…';
+    submit.disabled = true;
+    let submitted = false;
+    try {
+      const result = await callTool('yunxiao_app_mr_action', args);
+      if (!result?.ok) throw new Error('请刷新详情核对操作结果。');
+      submitted = true;
+      if (state.activeMr !== mr) return;
+      void loadChangeRequests(state.mrPage);
+      await refresh();
+    } catch (err) {
+      showErrorNotice((submitted ? '操作已提交，刷新失败：' : '') + err.message);
+    } finally {
+      form.inert = actions.inert = false;
+      submit.textContent = '请刷新后再操作';
+    }
+  };
+}
+
+async function openMrDrawer(mr, loadedDetail) {
+  if (activePtMenu?.selectEl.id === 'mr-reviewer-picker') closeActivePtMenu();
+  $('mr-review').hidden = true;
+  $('mr-review').replaceChildren();
   state.activeMr = mr;
   state.activeMrDiffs = null;
   state.activeMrDiffFilter = '';
@@ -3120,7 +3322,8 @@ async function openMrDrawer(mr) {
 
   const pillClass =
     mr.state === 'merged' ? 'pt-pill-merged' : mr.state === 'closed' ? 'pt-pill-closed' : 'pt-pill-open';
-  const stateLabel = mr.state === 'merged' ? '已合并' : mr.state === 'closed' ? '已关闭' : '开启中';
+  const stateLabel = mr.state === 'merged' ? '已合并' : mr.state === 'closed' ? '已关闭' :
+    mr.rawState === 'TO_BE_MERGED' ? '待合并' : '开启中';
   const repoDisp = resolveMrRepoDisplay(mr);
 
   $('drawer-title-wrap').innerHTML = `
@@ -3180,7 +3383,7 @@ async function openMrDrawer(mr) {
 
   // Fetch MR details + comments and diffs in parallel
   const orgId = mr.organizationId || state.selectedOrgId;
-  const detailPromise = callTool('yunxiao_app_get_change_request', {
+  const detailPromise = loadedDetail || callTool('yunxiao_app_get_change_request', {
     orgId,
     repositoryId: mr.projectId,
     localId: mr.localId,
@@ -3196,12 +3399,7 @@ async function openMrDrawer(mr) {
 
     const reviewersHtml =
       resolvedDetail.reviewers?.length > 0
-        ? resolvedDetail.reviewers
-            .map(
-              (r) =>
-                `<span class="pt-chip-tag">${escapeHtml(r.name)} ${r.hasReviewed ? '<span style="color:var(--pt-green);margin-left:3px;">✓</span>' : '<span style="color:var(--pt-muted);margin-left:3px;">待审</span>'}</span>`
-            )
-            .join('')
+        ? resolvedDetail.reviewers.map(reviewerHtml).join('')
         : '<span class="pt-muted">未指定评审人</span>';
 
     const commentsHtml =
@@ -3258,11 +3456,22 @@ async function openMrDrawer(mr) {
         <div class="pt-list-body">${relatedWiRowsHtml}</div>
       </section>`;
 
+    $('mr-review').innerHTML = `
+      <div class="pt-row">
+        <div class="pt-toolbar"><strong>评审人</strong>${reviewersHtml}</div>
+        <div class="pt-toolbar"><span id="mr-merge-status"></span><div class="pt-toolbar" id="mr-actions"></div></div>
+      </div>
+      <form id="mr-action-form" class="pt-stack" hidden></form>`;
+    $('mr-review').hidden = false;
+    $('mr-review').querySelectorAll('.mr-avatar img').forEach(img => {
+      img.onload = () => {
+        img.previousElementSibling.hidden = true;
+        img.hidden = false;
+        fitReviewerAvatar(img);
+      };
+      img.src = img.dataset.src;
+    });
     $('drawer-tab-overview').innerHTML = `
-      <section class="pt-card">
-        <div class="pt-card-head"><h2>评审人</h2><span class="pt-range-note">${resolvedDetail.reviewers?.length || 0} 人</span></div>
-        <div class="pt-card-section"><div class="pt-toolbar">${reviewersHtml}</div></div>
-      </section>
       ${relatedWiCardHtml}
       <section class="pt-card">
         <div class="pt-card-head"><h2>变更描述</h2></div>
@@ -3274,6 +3483,7 @@ async function openMrDrawer(mr) {
       </section>
     `;
 
+    bindMrActions(mr, resolvedDetail);
     $('btn-mr-edit-links')?.addEventListener('click', () => openExternal(mrEditUrl));
     $('btn-mr-refresh-links')?.addEventListener('click', () => openMrDrawer(mr));
 
@@ -4130,6 +4340,7 @@ function bindEvents() {
         return;
       }
       await hydrateFromBootstrap(res);
+      if (state.activeMr) await openMrDrawer(state.activeMr);
     } catch (err) {
       showErrorNotice(err.message);
     } finally {
@@ -4551,6 +4762,38 @@ async function checkSidecarHotReload() {
   return false;
 }
 
+function listenForOverviewMr() {
+  let lastRequest;
+  window.addEventListener('message', async (event) => {
+    if (event.source !== window.parent || !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(event.origin)) return;
+    if (event.data?.type !== 'yunxiao-open-mr') return;
+    const { requestId, orgId, repositoryId, localId } = event.data;
+    if (!requestId || !/^\d+$/.test(repositoryId) || !/^\d+$/.test(localId)) return;
+    event.source.postMessage({ type: 'yunxiao-mr-received', requestId }, event.origin);
+    if (lastRequest === requestId) return;
+    lastRequest = requestId;
+    if (!state.organizations.some(org => String(org.id) === orgId)) {
+      showErrorNotice('当前账号无法访问该 MR 所属组织，请检查云效配置。');
+      return;
+    }
+    if (String(state.selectedOrgId) !== orgId) {
+      $('org-select').value = orgId;
+      $('org-select').dispatchEvent(new Event('change'));
+    }
+    setActiveTab('pull-requests');
+    closeMrDetail();
+    try {
+      const result = await callTool('yunxiao_app_get_change_request', { orgId, repositoryId, localId });
+      if (lastRequest !== requestId || state.activeMr || state.activeTab !== 'pull-requests' ||
+          String(state.selectedOrgId) !== orgId) return;
+      $('pt-content').scrollTop = 0;
+      await openMrDrawer({ ...result.detail, organizationId: orgId, projectId: repositoryId, localId }, result);
+    } catch (err) {
+      if (lastRequest === requestId) showErrorNotice(`打开 MR !${localId} 失败：${err.message}`);
+    }
+  });
+}
+
 async function init() {
   bindEvents();
 
@@ -4590,6 +4833,7 @@ async function init() {
       new Promise((resolve) => setTimeout(() => resolve([]), 1200)),
     ]);
     await loadWithWorkspaces(initialUris);
+    listenForOverviewMr();
 
     window.sidecar.onWorkspaceChange?.((nextUris) => {
       void loadWithWorkspaces(nextUris);

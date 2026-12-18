@@ -206,10 +206,14 @@ app.api('/api/yunxiao_app_list_change_requests', async (data = {}) => {
 app.api('/api/yunxiao_app_get_change_request', async (data = {}) => {
   const client = createClientFromConfig(pluginRoot);
   const [detail, comments] = await Promise.all([
-    client.getChangeRequest(data),
+    client.getChangeRequestForDisplay(data),
     client.listChangeRequestComments(data).catch(() => []),
   ]);
   return { ok: true, detail, comments };
+});
+
+app.api('/api/yunxiao_app_mr_action', async (data = {}) => {
+  return createClientFromConfig(pluginRoot).performMrAction(data);
 });
 
 app.api('/api/yunxiao_app_list_branches', async (data = {}) => {
