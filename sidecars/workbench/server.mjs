@@ -368,6 +368,59 @@ export function createWorkbenchServer() {
     }
   );
 
+  // 7b. App-only: List Cross-Repo MR Groups (by same sourceBranch -> targetBranch)
+  server.registerTool(
+    'yunxiao_app_list_mr_groups',
+    {
+      title: '列出跨仓联动 MR 分组',
+      description: '内部工具：按相同源分支和目标分支聚合跨仓库联动 MR，并返回防漏合跨状态摘要。',
+      inputSchema: {
+        orgId: z.string(),
+        state: z.enum(['opened', 'merged', 'closed', '']).optional(),
+        projectIds: z.string().optional(),
+        authorIds: z.string().optional(),
+        reviewerIds: z.string().optional(),
+        search: z.string().optional(),
+        forceRefresh: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const result = await client.listCrossRepoChangeRequestGroups(args);
+        return appResult({ ok: true, ...result }, `Loaded ${result.groups.length} cross-repo MR groups`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 7c. App-only: Find Sibling MRs on the same branch across repos (all states)
+  server.registerTool(
+    'yunxiao_app_find_branch_mrs',
+    {
+      title: '查询同分支兄弟 MR 与防漏合状态',
+      description: '内部工具：跨仓库与跨状态查询共享同一源分支与目标分支的关联 MR。',
+      inputSchema: {
+        orgId: z.string(),
+        sourceBranch: z.string(),
+        targetBranch: z.string().optional(),
+        forceRefresh: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const result = await client.findBranchRelatedChangeRequests(args);
+        return appResult({ ok: true, ...result }, `Found ${result.items.length} branch MRs`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
   // 8. App-only: Get MR detail + comments
   server.registerTool(
     'yunxiao_app_get_change_request',

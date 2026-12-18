@@ -26,11 +26,16 @@ const state = {
   activeTab: 'pull-requests',
   mrStateFilter: 'opened',
   mrScopeFilter: 'all', // 'all' | 'authored' | 'reviewing'
+  mrViewMode: 'list', // 'list' | 'grouped'
   mrRepoFilter: '',
   mrSearch: '',
   mrPage: 1,
   mrPerPage: 20,
   mrPagination: null,
+  mrGroups: [],
+  mrGroupsSummary: null,
+  mrGroupsPage: 1,
+  mrGroupsPerPage: 15,
   projects: [],
   wiProjectId: '',
   wiCategory: 'Req', // 'Req' | 'Task'
@@ -85,7 +90,7 @@ const state = {
   dailyBusy: false,
   bootUiVersion: '',
   capabilities: {},
-  loading: { mrs: false, repos: false, branches: false, diffs: false, projects: false, workitems: false, daily: false },
+  loading: { mrs: false, mrGroups: false, repos: false, branches: false, diffs: false, projects: false, workitems: false, daily: false },
 };
 
 const isSidecarRuntime = typeof window !== 'undefined' && Boolean(window.sidecar);
@@ -1048,11 +1053,367 @@ function updateMetrics() {
   $('metric-conflict-total').textContent = String(conflicts);
 }
 
+const GENERIC_BRANCH_NAMES = new Set([
+  'main',
+  'master',
+  'prod',
+  'production',
+  'test',
+  'testing',
+  'stage',
+  'staging',
+  'pre',
+  'preprod',
+  'dev',
+  'develop',
+  'development',
+  'release',
+  'uat',
+  'beta',
+  'alpha',
+  'hotfix',
+  'trunk',
+]);
+
+function isGroupableBranch(branch) {
+  const b = String(branch || '').trim().toLowerCase();
+  return Boolean(b && !GENERIC_BRANCH_NAMES.has(b));
+}
+
+function renderReleaseStatusPill(summary) {
+  if (!summary || summary.total === 0) return '';
+  if (summary.status === 'partial_merged') {
+    return `<span class="pt-pill pt-pill-warn" title="同分支有仓库已合并、有仓库仍开启，请注意防漏合">已合 ${summary.merged} / 未合 ${summary.opened} · 防漏合</span>`;
+  }
+  if (summary.status === 'has_conflict') {
+    return `<span class="pt-pill pt-pill-closed">存在 ${summary.conflicts} 处冲突</span>`;
+  }
+  if (summary.status === 'all_merged') {
+    return `<span class="pt-pill pt-pill-merged">全部已合并 (${summary.merged})</span>`;
+  }
+  if (summary.status === 'all_opened') {
+    return `<span class="pt-pill pt-pill-open">待协同合并 (${summary.opened})</span>`;
+  }
+  return `<span class="pt-chip-tag">共 ${summary.total} 仓</span>`;
+}
+
+function renderReleaseBarHtml(summary) {
+  if (!summary || summary.total < 2) return '';
+  const total = summary.total;
+  const conflictCount = Math.min(summary.conflicts || 0, summary.opened || 0);
+  const cleanOpened = Math.max(0, (summary.opened || 0) - conflictCount);
+  const mergedPct = Math.round(((summary.merged || 0) / total) * 100);
+  const openPct = Math.round((cleanOpened / total) * 100);
+  const conflictPct = Math.round((conflictCount / total) * 100);
+  const closedPct = Math.max(0, 100 - mergedPct - openPct - conflictPct);
+  const parts = [];
+  if (summary.merged > 0) parts.push(`已合并 ${summary.merged}`);
+  if (summary.opened > 0) parts.push(`开启中 ${summary.opened}`);
+  if (summary.conflicts > 0) parts.push(`冲突 ${summary.conflicts}`);
+  if (summary.closed > 0) parts.push(`已关闭 ${summary.closed}`);
+  return `
+    <div class="pt-release-bar">
+      <span style="white-space:nowrap;">上线合并进度：${escapeHtml(parts.join(' · '))}</span>
+      <div class="pt-release-track" aria-hidden="true">
+        ${mergedPct > 0 ? `<span class="pt-release-seg merged" style="width:${mergedPct}%"></span>` : ''}
+        ${openPct > 0 ? `<span class="pt-release-seg opened" style="width:${openPct}%"></span>` : ''}
+        ${conflictPct > 0 ? `<span class="pt-release-seg conflict" style="width:${conflictPct}%"></span>` : ''}
+        ${closedPct > 0 ? `<span class="pt-release-seg closed" style="width:${closedPct}%"></span>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function buildJointGroupLines(items) {
+  return (items || []).map((mr, i) => {
+    const repoDisp = resolveMrRepoDisplay(mr);
+    const st = mr.state === 'merged' ? '已合并' : mr.state === 'closed' ? '已关闭' : mr.hasConflict ? '开启中(有冲突)' : '开启中';
+    return `${i + 1}. [${st}] ${repoDisp.fullPath}（projectId: ${mr.projectId}）!${mr.localId}「${mr.title}」(${mr.sourceBranch} -> ${mr.targetBranch}${mr.authorName ? `, 作者: ${mr.authorName}` : ''})${mr.webUrl ? `\n   链接: ${mr.webUrl}` : ''}`;
+  });
+}
+
+async function triggerJointAiReview(group, btn = null) {
+  if (!group?.items?.length) return;
+  const orgId = group.items[0]?.organizationId || state.selectedOrgId;
+  const summary = group.summary || {};
+  const statusNote =
+    summary.status === 'partial_merged'
+      ? `注意防漏合：该分支已有 ${summary.merged} 个仓库合并，仍有 ${summary.opened} 个仓库开启中`
+      : `共 ${group.items.length} 个仓库联动（开启中 ${summary.opened || 0} / 已合并 ${summary.merged || 0} / 冲突 ${summary.conflicts || 0}）`;
+  const lines = buildJointGroupLines(group.items);
+  try {
+    await sendAgentMessage(
+      `请使用 yunxiao-codeup-review 技能的「跨仓库联合 Review（Step 4）」流程，对以下共享同一分支（${group.sourceBranch} -> ${group.targetBranch}）的跨仓库联动 MR 进行联合代码审查：\n- 组织 ID：${orgId}\n- 联动状态：${statusNote}\n\n涉及的合并请求：\n${lines.join('\n')}\n\n请拉取上述所有仓库 MR 的完整 Diff，先输出「跨仓联动总览表」并重点交叉核对：1) 上下游接口路径/入参/出参/字段枚举是否两边对齐；2) 是否有发版先后顺序或灰度兼容隐患；3) 防漏合与单仓回滚风险；4) 各仓库自身 Bug/边界问题。确认后再决定是否发布评论到 Codeup。`
+    );
+    if (btn) flashButtonLabel(btn, '已发送 ✓');
+  } catch (err) {
+    showErrorNotice(`发送联合 Review 失败：${err.message}`);
+  }
+}
+
+async function attachJointGroupContext(group, btn = null) {
+  if (!group?.items?.length) return;
+  const orgId = group.items[0]?.organizationId || state.selectedOrgId;
+  const lines = buildJointGroupLines(group.items);
+  try {
+    await attachAgentContext({
+      id: `codeup-group-${group.sourceBranch}-${group.targetBranch}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+      uri: `codeup://group/${encodeURIComponent(group.sourceBranch)}`,
+      label: `跨仓联动 (${group.items.length} 仓): ${group.sourceBranch.slice(0, 24)}`,
+      text: `阿里云效 Codeup 跨仓联动 MR 组：\norganizationId=${orgId}\nsourceBranch=${group.sourceBranch}\ntargetBranch=${group.targetBranch}\nstatus=${group.summary?.status || ''}\n\nMR 清单：\n${lines.join('\n')}`,
+    });
+    if (btn) flashButtonLabel(btn, '已附加 ✓');
+  } catch (err) {
+    showErrorNotice(`附加失败：${err.message}`);
+  }
+}
+
+let pendingScrollGroupKey = '';
+
+function setMrViewMode(mode, { forceRefresh = false, focusGroupKey = '' } = {}) {
+  const next = mode === 'grouped' ? 'grouped' : 'list';
+  state.mrViewMode = next;
+  pendingScrollGroupKey = focusGroupKey || '';
+  document.querySelectorAll('[data-mr-view]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.mrView === next));
+  });
+  const flatCard = $('mr-flat-card');
+  const groupedWrap = $('mr-grouped-wrap');
+  if (flatCard) flatCard.hidden = next !== 'list';
+  if (groupedWrap) groupedWrap.hidden = next !== 'grouped';
+
+  if (next === 'grouped') {
+    void loadMrGroups(forceRefresh);
+  } else {
+    renderMrList();
+  }
+}
+
+async function loadMrGroups(forceRefresh = false) {
+  if (!state.selectedOrgId) return;
+  state.mrGroupsPage = 1;
+  state.loading.mrGroups = true;
+  renderMrGroups();
+  try {
+    const uid = state.user?.id || '';
+    const res = await callTool('yunxiao_app_list_mr_groups', {
+      orgId: state.selectedOrgId,
+      state: state.mrStateFilter,
+      projectIds: state.mrRepoFilter || undefined,
+      authorIds: state.mrScopeFilter === 'authored' && uid ? uid : undefined,
+      reviewerIds: state.mrScopeFilter === 'reviewing' && (state.user?.name || uid) ? (state.user?.name || uid) : undefined,
+      search: state.mrSearch || undefined,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    state.mrGroups = res.groups || [];
+    state.mrGroupsSummary = res.summary || null;
+  } catch (err) {
+    showErrorNotice(`加载跨仓联动分组失败：${err.message}`);
+  } finally {
+    state.loading.mrGroups = false;
+    renderMrGroups();
+  }
+}
+
+function renderMrGroups() {
+  const listEl = $('mr-grouped-list');
+  const summaryEl = $('mr-grouped-summary');
+  const pagerCard = $('mr-grouped-pager-card');
+  if (!listEl) return;
+
+  if (!state.config?.configured || !state.selectedOrgId) {
+    if (summaryEl) summaryEl.hidden = true;
+    if (pagerCard) pagerCard.hidden = true;
+    listEl.innerHTML = `<section class="pt-card"><div id="mr-group-unauth"></div></section>`;
+    renderNotConfiguredEmpty($('mr-group-unauth'));
+    return;
+  }
+  if (state.loading.mrGroups) {
+    if (summaryEl) summaryEl.hidden = true;
+    if (pagerCard) pagerCard.hidden = true;
+    listEl.innerHTML = `<section class="pt-card">${skeletonHtml(4)}</section>`;
+    return;
+  }
+
+  const groups = state.mrGroups || [];
+  const meta = state.mrGroupsSummary || {};
+  if (summaryEl) {
+    summaryEl.hidden = false;
+    const warnPart =
+      meta.partialMergedGroups > 0
+        ? ` · <span style="color:var(--pt-amber);font-weight:500;">${meta.partialMergedGroups} 组部分已合并（注意防漏合）</span>`
+        : '';
+    summaryEl.innerHTML = `
+      <div style="min-width:0;">
+        <span>已按同源分支聚合 <strong>${groups.length}</strong> 组跨仓变更（共 ${meta.totalMrsInGroups || 0} 个 MR）${warnPart}</span>
+      </div>
+      <button id="btn-mr-groups-refresh" class="pt-link-btn" type="button">重新扫描</button>
+    `;
+    $('btn-mr-groups-refresh')?.addEventListener('click', () => loadMrGroups(true));
+  }
+
+  if (groups.length === 0) {
+    if (pagerCard) pagerCard.hidden = true;
+    listEl.innerHTML = `
+      <section class="pt-card">
+        <div class="pt-empty-state">
+          <strong>当前筛选下暂无跨仓库联动 MR</strong>
+          <div class="pt-muted">当 ≥ 2 个仓库共享相同的功能分支与目标分支时，会自动归为一组；你也可以切回「列表」查看单仓 MR。</div>
+        </div>
+      </section>
+    `;
+    return;
+  }
+
+  // If jumped from a flat row badge, switch to the page containing that group
+  const perPage = state.mrGroupsPerPage;
+  if (pendingScrollGroupKey) {
+    const foundIdx = groups.findIndex((g) => g.key === pendingScrollGroupKey);
+    if (foundIdx >= 0) {
+      state.mrGroupsPage = Math.floor(foundIdx / perPage) + 1;
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(groups.length / perPage));
+  state.mrGroupsPage = Math.min(Math.max(1, state.mrGroupsPage), totalPages);
+  const start = (state.mrGroupsPage - 1) * perPage;
+  const slice = groups.slice(start, start + perPage);
+  const canMessage = Boolean(state.capabilities?.message);
+  const canUpdateCtx = Boolean(state.capabilities?.updateModelContext);
+
+  listEl.innerHTML = slice
+    .map((group, gIdx) => {
+      const authorsText = group.authors?.length > 0 ? group.authors.slice(0, 3).join('、') : '';
+      const rowsHtml = group.items
+        .map((mr, mIdx) => {
+          const repoDisp = resolveMrRepoDisplay(mr);
+          const pillCls =
+            mr.state === 'merged' ? 'pt-pill-merged' : mr.state === 'closed' ? 'pt-pill-closed' : 'pt-pill-open';
+          const stateText = mr.state === 'merged' ? '已合并' : mr.state === 'closed' ? '已关闭' : '开启中';
+          return `
+            <div class="pt-list-row clickable" data-group-idx="${gIdx}" data-group-mr-idx="${mIdx}">
+              <div class="pt-row-left">
+                ${mrIconSvg(mr.state)}
+                <div class="pt-row-content">
+                  <div class="pt-row-title">
+                    <span class="pt-id-num">!${escapeHtml(mr.localId)}</span>${escapeHtml(mr.title)}
+                  </div>
+                  <div class="pt-row-sub">
+                    <span class="pt-pill ${pillCls}">${stateText}</span>
+                    <span class="pt-chip-tag" title="${escapeHtml(repoDisp.fullPath)}">${escapeHtml(repoDisp.shortName)}</span>
+                    ${mr.authorName ? `<span>· ${escapeHtml(mr.authorName)}</span>` : ''}
+                    ${mr.updatedAt ? `<span>· ${escapeHtml(formatRelativeTime(mr.updatedAt))}</span>` : ''}
+                    ${mr.hasConflict && mr.state === 'opened' ? `<span class="pt-pill pt-pill-closed">存在冲突</span>` : ''}
+                  </div>
+                </div>
+              </div>
+              <svg class="pt-drill-chev" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 3.5 10.5 8 6 12.5"/>
+              </svg>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        <section class="pt-card" data-group-key="${escapeHtml(group.key)}">
+          <div class="pt-group-head">
+            <div class="pt-group-head-main">
+              <div class="pt-group-branch-row">
+                <span class="pt-pill pt-pill-info">联动 ${group.summary.repoCount || group.items.length} 仓</span>
+                <span class="pt-group-branch" title="${escapeHtml(group.sourceBranch)}">${escapeHtml(group.sourceBranch)}</span>
+                <span class="pt-muted">→</span>
+                <span class="pt-branch-tag" title="${escapeHtml(group.targetBranch)}">${escapeHtml(group.targetBranch)}</span>
+              </div>
+              <div class="pt-row-sub" style="margin-top:0;">
+                ${renderReleaseStatusPill(group.summary)}
+                ${authorsText ? `<span>· ${escapeHtml(authorsText)}</span>` : ''}
+                ${group.latestUpdatedAt ? `<span>· ${escapeHtml(formatRelativeTime(group.latestUpdatedAt))}</span>` : ''}
+              </div>
+            </div>
+            <div class="pt-group-actions">
+              ${canMessage ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-group-review="${gIdx}">联合 AI Review</button>` : ''}
+              ${canUpdateCtx ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-group-attach="${gIdx}">全部附加</button>` : ''}
+            </div>
+          </div>
+          ${renderReleaseBarHtml(group.summary)}
+          <div class="pt-list-body">${rowsHtml}</div>
+        </section>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('[data-group-mr-idx]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const group = slice[Number(row.dataset.groupIdx)];
+      const mr = group?.items?.[Number(row.dataset.groupMrIdx)];
+      if (mr) openMrDrawer(mr);
+    });
+  });
+  listEl.querySelectorAll('[data-group-review]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const group = slice[Number(btn.dataset.groupReview)];
+      if (group) void triggerJointAiReview(group, btn);
+    });
+  });
+  listEl.querySelectorAll('[data-group-attach]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const group = slice[Number(btn.dataset.groupAttach)];
+      if (group) void attachJointGroupContext(group, btn);
+    });
+  });
+
+  if (pagerCard) {
+    pagerCard.hidden = totalPages <= 1;
+    renderPaginationBar(
+      'mr-grouped-pagination',
+      {
+        page: state.mrGroupsPage,
+        perPage,
+        total: groups.length,
+        totalPages,
+        hasPrev: state.mrGroupsPage > 1,
+        hasNext: state.mrGroupsPage < totalPages,
+      },
+      (p) => {
+        state.mrGroupsPage = p;
+        renderMrGroups();
+      },
+      false
+    );
+  }
+
+  if (pendingScrollGroupKey) {
+    const targetCard = listEl.querySelector(`[data-group-key="${CSS.escape(pendingScrollGroupKey)}"]`);
+    pendingScrollGroupKey = '';
+    if (targetCard) {
+      targetCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+}
+
 function renderMrList() {
+  const flatCard = $('mr-flat-card');
+  const groupedWrap = $('mr-grouped-wrap');
+  if (flatCard) flatCard.hidden = state.mrViewMode !== 'list';
+  if (groupedWrap) groupedWrap.hidden = state.mrViewMode !== 'grouped';
+
   const container = $('mr-list');
   const mrTotal = state.mrPagination?.total ?? state.changeRequests.length;
   $('tab-mr-count').textContent = String(mrTotal);
   updateMetrics();
+
+  if (isSidecarRuntime && window.sidecar?.ui?.setTabTitle) {
+    const count = state.mrStateFilter === 'opened' ? mrTotal : 0;
+    window.sidecar.ui.setTabTitle(count > 0 ? `云效 Codeup (${count})` : '云效 Codeup');
+  }
+
+  if (state.mrViewMode === 'grouped') {
+    renderMrGroups();
+    return;
+  }
 
   const headingMap = { opened: '开启中的合并请求', merged: '已合并的合并请求', closed: '已关闭的合并请求' };
   const scopePrefix =
@@ -1066,11 +1427,6 @@ function renderMrList() {
     state.mrPagination?.totalPages > 1
       ? `共 ${mrTotal} 条 · 第 ${state.mrPagination.page} / ${state.mrPagination.totalPages} 页`
       : `共 ${mrTotal} 条`;
-
-  if (isSidecarRuntime && window.sidecar?.ui?.setTabTitle) {
-    const count = state.mrStateFilter === 'opened' ? mrTotal : 0;
-    window.sidecar.ui.setTabTitle(count > 0 ? `云效 Codeup (${count})` : '云效 Codeup');
-  }
 
   if (!state.config?.configured || !state.selectedOrgId) {
     renderNotConfiguredEmpty(container);
@@ -1099,9 +1455,20 @@ function renderMrList() {
     return;
   }
 
+  // Detect on-page multi-repo groups so users spot linked MRs even in flat list view
+  const branchRepoMap = new Map();
+  for (const mr of state.changeRequests) {
+    if (!isGroupableBranch(mr.sourceBranch)) continue;
+    const key = `${mr.sourceBranch}::${mr.targetBranch}`;
+    if (!branchRepoMap.has(key)) branchRepoMap.set(key, new Set());
+    branchRepoMap.get(key).add(String(mr.projectId || mr.repoName || mr.id));
+  }
+
   container.innerHTML = state.changeRequests
     .map((mr, idx) => {
       const repoDisp = resolveMrRepoDisplay(mr);
+      const groupKey = isGroupableBranch(mr.sourceBranch) ? `${mr.sourceBranch}::${mr.targetBranch}` : '';
+      const linkedCount = groupKey ? branchRepoMap.get(groupKey)?.size || 0 : 0;
       return `
       <div class="pt-list-row clickable" data-mr-index="${idx}">
         <div class="pt-row-left">
@@ -1112,6 +1479,7 @@ function renderMrList() {
             </div>
             <div class="pt-row-sub">
               <span class="pt-chip-tag" title="${escapeHtml(repoDisp.fullPath)}">${escapeHtml(repoDisp.shortName)}</span>
+              ${linkedCount >= 2 ? `<button class="pt-pill pt-pill-info" type="button" data-jump-group="${escapeHtml(groupKey)}" title="点击切换到跨仓聚合视图查看同分支全部 ${linkedCount} 个仓库">联动 ${linkedCount} 仓</button>` : ''}
               <span class="pt-branch-tag" title="${escapeHtml(mr.sourceBranch)}">${escapeHtml(mr.sourceBranch)}</span>
               <span>→</span>
               <span class="pt-branch-tag" title="${escapeHtml(mr.targetBranch)}">${escapeHtml(mr.targetBranch)}</span>
@@ -1128,6 +1496,13 @@ function renderMrList() {
     `;
     })
     .join('');
+
+  container.querySelectorAll('[data-jump-group]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMrViewMode('grouped', { focusGroupKey: btn.dataset.jumpGroup });
+    });
+  });
 
   container.querySelectorAll('[data-mr-index]').forEach((row) => {
     row.addEventListener('click', () => {
@@ -3176,13 +3551,118 @@ async function openMrDrawer(mr) {
   renderDiffTab();
   renderCommitsTab();
 
-  // Fetch MR details + comments and diffs in parallel
+  // Fetch MR details + comments and cross-repo sibling MRs in parallel
   const orgId = mr.organizationId || state.selectedOrgId;
   const detailPromise = callTool('yunxiao_app_get_change_request', {
     orgId,
     repositoryId: mr.projectId,
     localId: mr.localId,
   });
+  const siblingsPromise = isGroupableBranch(mr.sourceBranch)
+    ? callTool('yunxiao_app_find_branch_mrs', {
+        orgId,
+        sourceBranch: mr.sourceBranch,
+        targetBranch: mr.targetBranch,
+      }).catch(() => null)
+    : Promise.resolve(null);
+
+  const renderSiblingsCard = (sibRes) => {
+    const card = $('mr-siblings-card');
+    if (!card) return;
+    const allItems = sibRes?.items || [];
+    const others = allItems.filter(
+      (item) => !(String(item.projectId) === String(mr.projectId) && String(item.localId) === String(mr.localId))
+    );
+    if (others.length === 0) {
+      card.hidden = true;
+      card.innerHTML = '';
+      return;
+    }
+    const summary = sibRes.summary || {};
+    const groupObj = {
+      sourceBranch: mr.sourceBranch,
+      targetBranch: mr.targetBranch,
+      summary,
+      items: allItems,
+    };
+    const rowsHtml = others
+      .map((s, idx) => {
+        const sRepo = resolveMrRepoDisplay(s);
+        const sPill =
+          s.state === 'merged' ? 'pt-pill-merged' : s.state === 'closed' ? 'pt-pill-closed' : 'pt-pill-open';
+        const sText = s.state === 'merged' ? '已合并' : s.state === 'closed' ? '已关闭' : '开启中';
+        return `
+          <div class="pt-list-row clickable" data-sibling-mr-idx="${idx}">
+            <div class="pt-row-left">
+              ${mrIconSvg(s.state)}
+              <div class="pt-row-content">
+                <div class="pt-row-title">
+                  <span class="pt-id-num">!${escapeHtml(s.localId)}</span>${escapeHtml(s.title)}
+                </div>
+                <div class="pt-row-sub">
+                  <span class="pt-pill ${sPill}">${sText}</span>
+                  <span class="pt-chip-tag" title="${escapeHtml(sRepo.fullPath)}">${escapeHtml(sRepo.shortName)}</span>
+                  ${s.authorName ? `<span>· ${escapeHtml(s.authorName)}</span>` : ''}
+                  ${s.updatedAt ? `<span>· ${escapeHtml(formatRelativeTime(s.updatedAt))}</span>` : ''}
+                  ${s.hasConflict && s.state === 'opened' ? `<span class="pt-pill pt-pill-closed">存在冲突</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <svg class="pt-drill-chev" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 3.5 10.5 8 6 12.5"/>
+            </svg>
+          </div>
+        `;
+      })
+      .join('');
+
+    card.hidden = false;
+    card.innerHTML = `
+      <div class="pt-card-head">
+        <div class="pt-toolbar" style="gap:6px;">
+          <h2>同分支兄弟 MR</h2>
+          <span class="pt-pill pt-pill-info">共 ${summary.repoCount || allItems.length} 仓</span>
+          ${renderReleaseStatusPill(summary)}
+        </div>
+        <div class="pt-toolbar" style="gap:6px;">
+          <button id="btn-sib-refresh" class="pt-btn pt-btn-sm pt-btn-ghost" type="button" title="强制重新扫描同分支各仓库最新合并状态">刷新</button>
+          ${canMessage ? `<button id="btn-sib-joint-review" class="pt-btn pt-btn-sm pt-btn-subtle" type="button">联合 AI Review (${allItems.length} 仓)</button>` : ''}
+          ${canUpdateCtx ? `<button id="btn-sib-attach-all" class="pt-btn pt-btn-sm pt-btn-ghost" type="button">全部附加</button>` : ''}
+        </div>
+      </div>
+      ${renderReleaseBarHtml(summary)}
+      <div class="pt-list-body">${rowsHtml}</div>
+    `;
+
+    $('btn-sib-refresh')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '扫描中...';
+      try {
+        const fresh = await callTool('yunxiao_app_find_branch_mrs', {
+          orgId,
+          sourceBranch: mr.sourceBranch,
+          targetBranch: mr.targetBranch,
+          forceRefresh: true,
+        });
+        if (state.activeMr === mr) renderSiblingsCard(fresh);
+      } catch (err) {
+        showErrorNotice(err.message);
+      }
+    });
+    $('btn-sib-joint-review')?.addEventListener('click', (e) => {
+      void triggerJointAiReview(groupObj, e.currentTarget);
+    });
+    $('btn-sib-attach-all')?.addEventListener('click', (e) => {
+      void attachJointGroupContext(groupObj, e.currentTarget);
+    });
+    card.querySelectorAll('[data-sibling-mr-idx]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const targetMr = others[Number(row.dataset.siblingMrIdx)];
+        if (targetMr) openMrDrawer(targetMr);
+      });
+    });
+  };
 
   let resolvedDetail = mr;
   try {
@@ -3261,6 +3741,7 @@ async function openMrDrawer(mr) {
         <div class="pt-card-head"><h2>评审人</h2><span class="pt-range-note">${resolvedDetail.reviewers?.length || 0} 人</span></div>
         <div class="pt-card-section"><div class="pt-toolbar">${reviewersHtml}</div></div>
       </section>
+      <section id="mr-siblings-card" class="pt-card" hidden></section>
       ${relatedWiCardHtml}
       <section class="pt-card">
         <div class="pt-card-head"><h2>变更描述</h2></div>
@@ -3271,6 +3752,12 @@ async function openMrDrawer(mr) {
         <div class="pt-list-body">${commentsHtml}</div>
       </section>
     `;
+
+    siblingsPromise.then((sibRes) => {
+      if (state.activeMr === mr && sibRes) {
+        renderSiblingsCard(sibRes);
+      }
+    });
 
     $('btn-mr-edit-links')?.addEventListener('click', () => openExternal(mrEditUrl));
     $('btn-mr-refresh-links')?.addEventListener('click', () => openMrDrawer(mr));
@@ -3856,10 +4343,13 @@ async function hydrateFromBootstrap(data) {
 
   if (state.user && state.selectedOrgId) {
     state.mrPage = 1;
+    state.mrGroupsPage = 1;
     state.wiPage = 1;
     state.repoPage = 1;
     state.branchPage = 1;
-    await Promise.all([loadAllRepositoriesForDropdowns(), loadChangeRequests(1), loadProjects()]);
+    const initLoads = [loadAllRepositoriesForDropdowns(), loadChangeRequests(1), loadProjects()];
+    if (state.mrViewMode === 'grouped') initLoads.push(loadMrGroups(true));
+    await Promise.all(initLoads);
     const postProjectLoads = [];
     if (state.wiProjectId) postProjectLoads.push(loadWorkitems(1));
     if (state.dailyProjectId) postProjectLoads.push(loadDailyTasks());
@@ -3935,7 +4425,9 @@ async function handleSaveOrTestConfig(testOnly = false) {
       state.taskCreateMeta = null;
       state.wiProjectId = '';
       state.wiStatusFilter = '';
-      await Promise.all([loadAllRepositoriesForDropdowns(), loadChangeRequests(1), loadProjects()]);
+      const orgLoads = [loadAllRepositoriesForDropdowns(), loadChangeRequests(1), loadProjects()];
+    if (state.mrViewMode === 'grouped') orgLoads.push(loadMrGroups(true));
+    await Promise.all(orgLoads);
       const postSaves = [];
       if (state.wiProjectId) postSaves.push(loadWorkitems(1));
       if (state.dailyProjectId) postSaves.push(loadDailyTasks());
@@ -4099,6 +4591,9 @@ function bindEvents() {
     state.changeRequests = [];
     state.mrPagination = null;
     state.mrPage = 1;
+    state.mrGroups = [];
+    state.mrGroupsSummary = null;
+    state.mrGroupsPage = 1;
     state.branches = [];
     state.branchPagination = null;
     state.branchPage = 1;
@@ -4108,7 +4603,9 @@ function bindEvents() {
     state.myRelatedLoadedOrgId = '';
     closeMrDetail();
     closeWiDetail();
-    await Promise.all([loadAllRepositoriesForDropdowns(), loadChangeRequests(1), loadProjects()]);
+    const orgLoads = [loadAllRepositoriesForDropdowns(), loadChangeRequests(1), loadProjects()];
+    if (state.mrViewMode === 'grouped') orgLoads.push(loadMrGroups(true));
+    await Promise.all(orgLoads);
     const postOrgLoads = [];
     if (state.wiProjectId) postOrgLoads.push(loadWorkitems(1));
     if (state.dailyProjectId) postOrgLoads.push(loadDailyTasks());
@@ -4136,12 +4633,17 @@ function bindEvents() {
     }
   });
 
+  const reloadMrActiveView = () => {
+    loadChangeRequests(1);
+    if (state.mrViewMode === 'grouped') loadMrGroups(false);
+  };
+
   document.querySelectorAll('[data-mr-state]').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('[data-mr-state]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
       btn.setAttribute('aria-pressed', 'true');
       state.mrStateFilter = btn.dataset.mrState;
-      loadChangeRequests();
+      reloadMrActiveView();
     });
   });
 
@@ -4150,7 +4652,13 @@ function bindEvents() {
       document.querySelectorAll('[data-mr-scope]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
       btn.setAttribute('aria-pressed', 'true');
       state.mrScopeFilter = btn.dataset.mrScope;
-      loadChangeRequests();
+      reloadMrActiveView();
+    });
+  });
+
+  document.querySelectorAll('[data-mr-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setMrViewMode(btn.dataset.mrView);
     });
   });
 
@@ -4177,14 +4685,14 @@ function bindEvents() {
 
   $('mr-repo-filter').addEventListener('change', (e) => {
     state.mrRepoFilter = e.target.value;
-    loadChangeRequests();
+    reloadMrActiveView();
   });
 
   let mrSearchTimer = null;
   $('mr-search').addEventListener('input', (e) => {
     state.mrSearch = e.target.value.trim();
     clearTimeout(mrSearchTimer);
-    mrSearchTimer = setTimeout(() => loadChangeRequests(), 300);
+    mrSearchTimer = setTimeout(() => reloadMrActiveView(), 300);
   });
 
   let repoSearchTimer = null;
@@ -4519,7 +5027,8 @@ function bindEvents() {
 
       closeCreateMrModal();
       setActiveTab('pull-requests');
-      await loadChangeRequests();
+      await loadChangeRequests(1);
+      if (state.mrViewMode === 'grouped') await loadMrGroups(true);
     } catch (err) {
       errBox.textContent = err.message;
       errBox.hidden = false;

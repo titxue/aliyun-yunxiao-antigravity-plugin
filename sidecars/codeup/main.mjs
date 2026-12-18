@@ -202,6 +202,18 @@ app.api('/api/yunxiao_app_list_change_requests', async (data = {}) => {
   return { ok: true, changeRequests, pagination };
 });
 
+app.api('/api/yunxiao_app_list_mr_groups', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const result = await client.listCrossRepoChangeRequestGroups(data);
+  return { ok: true, ...result };
+});
+
+app.api('/api/yunxiao_app_find_branch_mrs', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const result = await client.findBranchRelatedChangeRequests(data);
+  return { ok: true, ...result };
+});
+
 app.api('/api/yunxiao_app_get_change_request', async (data = {}) => {
   const client = createClientFromConfig(pluginRoot);
   const [detail, comments] = await Promise.all([

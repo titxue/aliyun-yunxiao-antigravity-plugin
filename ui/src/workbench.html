@@ -148,6 +148,11 @@
                 <button class="pt-price-mode-btn" data-mr-scope="reviewing" aria-pressed="false" type="button">待我评审</button>
               </div>
 
+              <div class="pt-price-mode" role="group" aria-label="MR 展示方式">
+                <button class="pt-price-mode-btn" data-mr-view="list" aria-pressed="true" type="button">列表</button>
+                <button class="pt-price-mode-btn" data-mr-view="grouped" aria-pressed="false" type="button">跨仓聚合</button>
+              </div>
+
               <select id="mr-repo-filter" class="pt-field pt-repo-filter" aria-label="按仓库筛选">
                 <option value="">全部仓库</option>
               </select>
@@ -162,7 +167,7 @@
             </div>
 
             <!-- Powertools 12px Card Container for MR Rows -->
-            <section class="pt-card">
+            <section id="mr-flat-card" class="pt-card">
               <div class="pt-card-head">
                 <h2 id="mr-card-heading">开启中的合并请求</h2>
                 <span id="mr-card-sub" class="pt-range-note">最近更新</span>
@@ -170,6 +175,15 @@
               <div id="mr-list" class="pt-list-body"></div>
               <div id="mr-pagination" class="pt-pagination" hidden></div>
             </section>
+
+            <!-- Cross-Repo Grouped MR View -->
+            <div id="mr-grouped-wrap" class="pt-stack" hidden>
+              <div id="mr-grouped-summary" class="pt-context-chip-bar" hidden></div>
+              <div id="mr-grouped-list" class="pt-stack"></div>
+              <section id="mr-grouped-pager-card" class="pt-card" hidden>
+                <div id="mr-grouped-pagination" class="pt-pagination" hidden></div>
+              </section>
+            </div>
           </div>
 
           <!-- In-Pane MR Detail View -->
