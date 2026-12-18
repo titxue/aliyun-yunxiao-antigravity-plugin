@@ -921,6 +921,17 @@ code {
 .pt-pill-merged { background: var(--pt-purple-bg); color: var(--pt-purple); }
 .pt-pill-closed { background: var(--pt-red-bg); color: var(--pt-red); }
 .pt-pill-warn { background: var(--pt-amber-bg); color: var(--pt-amber); }
+.pt-pill-info {
+  background: color-mix(in srgb, var(--pt-blue) 14%, transparent);
+  color: var(--pt-blue);
+}
+button.pt-pill-info {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  transition: filter var(--pt-motion-fast) ease;
+}
+button.pt-pill-info:hover { filter: brightness(1.12); }
 
 .pt-status-trigger {
   appearance: none;
@@ -1782,6 +1793,70 @@ code {
   border-radius: 9999px;
 }
 
+/* ==================== Cross-Repo MR Group Cards & Release Bar ==================== */
+.pt-group-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--pt-border);
+  background: color-mix(in srgb, var(--pt-sec) 26%, var(--pt-card));
+}
+.pt-group-head-main {
+  min-width: 0;
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pt-group-branch-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.pt-group-branch {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pt-fg);
+  word-break: break-all;
+}
+.pt-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: none;
+}
+.pt-release-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--pt-border);
+  background: color-mix(in srgb, var(--pt-sec) 14%, var(--pt-card));
+  font-size: 11.5px;
+  color: var(--pt-muted);
+}
+.pt-release-track {
+  flex: 1;
+  min-width: 72px;
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--pt-fg) 10%, transparent);
+  overflow: hidden;
+  display: flex;
+}
+.pt-release-seg { height: 100%; }
+.pt-release-seg.merged { background: var(--pt-purple); }
+.pt-release-seg.opened { background: var(--pt-green); }
+.pt-release-seg.conflict { background: var(--pt-red); }
+.pt-release-seg.closed { background: var(--pt-muted); opacity: 0.45; }
+
 /* ==================== Pagination Bar inside .pt-card ==================== */
 .pt-pagination {
   display: flex;
@@ -1957,6 +2032,7 @@ code {
   .mr-updated { grid-column: 5; text-align: right; }
   .mr-author::before, .mr-updated::before { content: none; }
   #mr-list .pt-pill-closed { grid-row: 2; grid-column: 1; justify-self: start; }
+  #mr-list [data-jump-group] { grid-row: 2; grid-column: 2; justify-self: start; }
 }
 
 @container pt-pane (max-width: 440px) {

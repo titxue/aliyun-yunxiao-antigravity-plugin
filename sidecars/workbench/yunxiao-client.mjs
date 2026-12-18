@@ -43,6 +43,7 @@ export function getSafeConfigStatus(pluginRoot = '') {
     defaultOrgId: (cfg.YUNXIAO_ORG_ID || '').trim(),
     toolsets: (cfg.DEVOPS_TOOLSETS || DEFAULT_TOOLSETS).trim(),
     codeupHosts: (cfg.CODEUP_HOSTS || '').trim(),
+    enableDailyReport: /^(1|true|yes|on)$/i.test(String(cfg.YUNXIAO_ENABLE_DAILY_REPORT || '').trim()),
     envFilePath: getEnvFilePath(),
     patConsoleUrl: PAT_CONSOLE_URL,
   };
@@ -90,6 +91,11 @@ export function saveEnvConfig(patch = {}) {
     else delete next.CODEUP_HOSTS;
   }
 
+  if (typeof patch.enableDailyReport === 'boolean') {
+    if (patch.enableDailyReport) next.YUNXIAO_ENABLE_DAILY_REPORT = 'true';
+    else delete next.YUNXIAO_ENABLE_DAILY_REPORT;
+  }
+
   const lines = [
     '# Alibaba Cloud Yunxiao Antigravity Plugin Configuration',
     '# Managed by aliyun-yunxiao Workbench (do NOT commit this file to Git)',
@@ -100,6 +106,7 @@ export function saveEnvConfig(patch = {}) {
     'YUNXIAO_ORG_ID',
     'DEVOPS_TOOLSETS',
     'CODEUP_HOSTS',
+    'YUNXIAO_ENABLE_DAILY_REPORT',
   ];
   const seen = new Set();
   for (const key of orderedKeys) {
@@ -655,6 +662,69 @@ function parsePaginationHeaders(headers, fallbackPage = 1, fallbackPerPage = 20,
   return { page, perPage, total, totalPages, hasPrev, hasNext };
 }
 
+export function isGroupableBranchName(branch) {
+  const name = String(branch || '').trim().toLowerCase();
+  if (!name) return false;
+  const generic = new Set([
+    'main',
+    'master',
+    'prod',
+    'production',
+    'test',
+    'testing',
+    'stage',
+    'staging',
+    'pre',
+    'preprod',
+    'dev',
+    'develop',
+    'development',
+    'release',
+    'uat',
+    'beta',
+    'alpha',
+    'hotfix',
+    'trunk',
+  ]);
+  return !generic.has(name);
+}
+
+export function summarizeBranchGroup(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const opened = list.filter((m) => m.state === 'opened').length;
+  const merged = list.filter((m) => m.state === 'merged').length;
+  const closed = list.filter((m) => m.state === 'closed').length;
+  const conflicts = list.filter((m) => m.state === 'opened' && m.hasConflict).length;
+  const repoCount = new Set(list.map((m) => String(m.projectId || m.repoName || m.id))).size;
+  let status = 'closed';
+  if (opened > 0 && merged > 0) status = 'partial_merged';
+  else if (conflicts > 0) status = 'has_conflict';
+  else if (opened === 0 && merged > 0) status = 'all_merged';
+  else if (opened > 0) status = 'all_opened';
+  return {
+    total: list.length,
+    repoCount,
+    opened,
+    merged,
+    closed,
+    conflicts,
+    status,
+  };
+}
+
+const mrSnapshotCache = new Map();
+const MR_SNAPSHOT_TTL_MS = 30 * 1000;
+
+export function invalidateMrSnapshotCache(orgId = '') {
+  if (orgId) {
+    for (const k of mrSnapshotCache.keys()) {
+      if (k.startsWith(`${orgId}:`)) mrSnapshotCache.delete(k);
+    }
+  } else {
+    mrSnapshotCache.clear();
+  }
+}
+
 export class YunxiaoApiClient {
   constructor({ token, apiBase = DEFAULT_API_BASE } = {}) {
     this.token = (token || '').trim();
@@ -807,6 +877,198 @@ export class YunxiaoApiClient {
   async listChangeRequests(args) {
     const { items } = await this.listChangeRequestsPaged(args);
     return items;
+  }
+
+  async getCrossRepoMrSnapshot({ orgId, includeClosed = false, forceRefresh = false }) {
+    if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
+    const cacheKey = `${orgId}:${includeClosed ? 'withClosed' : 'std'}`;
+    const cached = mrSnapshotCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < MR_SNAPSHOT_TTL_MS) {
+      return cached;
+    }
+
+    const PER_PAGE = 100;
+    const baseReqs = [
+      this.listChangeRequestsPaged({ orgId, state: 'opened', page: 1, perPage: PER_PAGE }),
+      this.listChangeRequestsPaged({ orgId, state: 'merged', page: 1, perPage: PER_PAGE }),
+    ];
+    if (includeClosed) {
+      baseReqs.push(this.listChangeRequestsPaged({ orgId, state: 'closed', page: 1, perPage: PER_PAGE }));
+    }
+    const [op1, mg1, cl1] = await Promise.all(baseReqs);
+
+    const extraReqs = [];
+    const opPages = Math.min(Number(op1.pagination?.totalPages) || 1, 5);
+    for (let p = 2; p <= opPages; p += 1) {
+      extraReqs.push(this.listChangeRequestsPaged({ orgId, state: 'opened', page: p, perPage: PER_PAGE }));
+    }
+    const mgPages = Math.min(Number(mg1.pagination?.totalPages) || 1, 2);
+    for (let p = 2; p <= mgPages; p += 1) {
+      extraReqs.push(this.listChangeRequestsPaged({ orgId, state: 'merged', page: p, perPage: PER_PAGE }));
+    }
+    const extraRes = extraReqs.length > 0 ? await Promise.all(extraReqs) : [];
+
+    const byKey = new Map();
+    const collect = (arr) => {
+      for (const mr of arr || []) {
+        const k = `${mr.projectId || ''}:${mr.localId || mr.id}`;
+        if (!byKey.has(k)) byKey.set(k, mr);
+      }
+    };
+    collect(op1.items);
+    collect(mg1.items);
+    if (cl1) collect(cl1.items);
+    for (const r of extraRes) collect(r.items);
+
+    const snapshot = {
+      items: [...byKey.values()],
+      openedTotal: op1.pagination?.total ?? op1.items.length,
+      fetchedAt: Date.now(),
+    };
+    mrSnapshotCache.set(cacheKey, snapshot);
+    return snapshot;
+  }
+
+  async findBranchRelatedChangeRequests({ orgId, sourceBranch, targetBranch = '', forceRefresh = false }) {
+    if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
+    const src = String(sourceBranch || '').trim();
+    const tgt = String(targetBranch || '').trim();
+    if (!src || !isGroupableBranchName(src)) {
+      return {
+        groupable: false,
+        sourceBranch: src,
+        targetBranch: tgt,
+        items: [],
+        summary: summarizeBranchGroup([]),
+      };
+    }
+
+    const snapshot = await this.getCrossRepoMrSnapshot({ orgId, forceRefresh });
+    const stateRank = { opened: 0, merged: 1, closed: 2 };
+    const matched = snapshot.items
+      .filter((m) => m.sourceBranch === src && (!tgt || m.targetBranch === tgt))
+      .sort((a, b) => {
+        const sr = (stateRank[a.state] ?? 9) - (stateRank[b.state] ?? 9);
+        if (sr !== 0) return sr;
+        if (a.state === 'opened' && Boolean(a.hasConflict) !== Boolean(b.hasConflict)) {
+          return a.hasConflict ? -1 : 1;
+        }
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+
+    return {
+      groupable: true,
+      sourceBranch: src,
+      targetBranch: tgt,
+      items: matched,
+      summary: summarizeBranchGroup(matched),
+    };
+  }
+
+  async listCrossRepoChangeRequestGroups({
+    orgId,
+    state = 'opened',
+    projectIds = '',
+    authorIds = '',
+    reviewerIds = '',
+    search = '',
+    forceRefresh = false,
+  }) {
+    if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
+    const snapshot = await this.getCrossRepoMrSnapshot({
+      orgId,
+      includeClosed: state === 'closed',
+      forceRefresh,
+    });
+
+    const buckets = new Map();
+    for (const mr of snapshot.items) {
+      if (!isGroupableBranchName(mr.sourceBranch)) continue;
+      const key = `${mr.sourceBranch}::${mr.targetBranch}`;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(mr);
+    }
+
+    const stateRank = { opened: 0, merged: 1, closed: 2 };
+    const q = String(search || '').trim().toLowerCase();
+    const projFilter = String(projectIds || '').trim();
+    const authorFilter = String(authorIds || '').trim();
+    const reviewerFilter = String(reviewerIds || '').trim();
+
+    const groups = [];
+    for (const [key, list] of buckets.entries()) {
+      const repoSet = new Set(list.map((m) => String(m.projectId || m.repoName || m.id)));
+      if (repoSet.size < 2) continue;
+
+      if (state && !list.some((m) => m.state === state)) continue;
+      if (projFilter && !list.some((m) => String(m.projectId) === projFilter)) continue;
+      if (authorFilter && !list.some((m) => String(m.authorId) === authorFilter)) continue;
+      if (
+        reviewerFilter &&
+        !list.some(
+          (m) =>
+            Array.isArray(m.reviewers) &&
+            m.reviewers.some((r) => String(r.id) === reviewerFilter || r.name === reviewerFilter)
+        )
+      ) {
+        continue;
+      }
+      if (q) {
+        const hit = list.some(
+          (m) =>
+            m.sourceBranch.toLowerCase().includes(q) ||
+            m.targetBranch.toLowerCase().includes(q) ||
+            m.title.toLowerCase().includes(q) ||
+            m.repoName.toLowerCase().includes(q) ||
+            m.authorName.toLowerCase().includes(q) ||
+            String(m.localId).toLowerCase().includes(q)
+        );
+        if (!hit) continue;
+      }
+
+      list.sort((a, b) => {
+        const sr = (stateRank[a.state] ?? 9) - (stateRank[b.state] ?? 9);
+        if (sr !== 0) return sr;
+        if (a.state === 'opened' && Boolean(a.hasConflict) !== Boolean(b.hasConflict)) {
+          return a.hasConflict ? -1 : 1;
+        }
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+
+      const summary = summarizeBranchGroup(list);
+      const latestUpdatedAt = list.reduce(
+        (max, m) => (String(m.updatedAt || '') > max ? String(m.updatedAt || '') : max),
+        ''
+      );
+      const authors = [...new Set(list.map((m) => m.authorName).filter(Boolean))];
+
+      groups.push({
+        key,
+        sourceBranch: list[0].sourceBranch,
+        targetBranch: list[0].targetBranch,
+        authors,
+        latestUpdatedAt,
+        summary,
+        items: list,
+      });
+    }
+
+    groups.sort((a, b) => String(b.latestUpdatedAt || '').localeCompare(String(a.latestUpdatedAt || '')));
+
+    const partialMergedGroups = groups.filter((g) => g.summary.status === 'partial_merged').length;
+    const conflictGroups = groups.filter((g) => g.summary.conflicts > 0).length;
+    const totalMrsInGroups = groups.reduce((acc, g) => acc + g.items.length, 0);
+
+    return {
+      groups,
+      summary: {
+        totalGroups: groups.length,
+        partialMergedGroups,
+        conflictGroups,
+        totalMrsInGroups,
+        scannedOpened: snapshot.openedTotal,
+      },
+    };
   }
 
   async getChangeRequest({ orgId, repositoryId, localId }) {
@@ -1046,6 +1308,7 @@ export class YunxiaoApiClient {
         body,
       }
     );
+    invalidateMrSnapshotCache(orgId);
     return normalizeChangeRequest(raw?.result || raw, orgId);
   }
 

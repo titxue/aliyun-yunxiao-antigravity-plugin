@@ -1,0 +1,297 @@
+/**
+ * Top header, tab router, token/connection settings form, and bootstrap hydration.
+ */
+
+import { $, actions, getRepoCatalog, isDailyEnabled, state } from '../core/state.js';
+import { callTool, openExternal } from '../core/bridge.js';
+import { escapeHtml, flashButtonLabel } from '../core/utils.js';
+import { refreshPtSelect } from '../components/select.js';
+
+export function renderHeader() {
+  const statusPill = $('status-pill');
+  const userBadge = $('user-badge');
+  const orgBar = $('org-bar');
+  const orgSelect = $('org-select');
+  const authDot = $('tab-auth-dot');
+
+  const configured = Boolean(state.config?.configured);
+  const connected = configured && Boolean(state.user);
+
+  if (connected) {
+    statusPill.dataset.state = 'online';
+    userBadge.textContent = state.user.name || state.user.username || '已连接';
+    authDot.hidden = true;
+  } else if (configured) {
+    statusPill.dataset.state = 'error';
+    userBadge.textContent = '令牌异常';
+    authDot.hidden = false;
+  } else {
+    statusPill.dataset.state = 'warn';
+    userBadge.textContent = '未配置';
+    authDot.hidden = false;
+  }
+
+  if (state.organizations.length > 0) {
+    orgSelect.innerHTML = state.organizations
+      .map(
+        (org) =>
+          `<option value="${escapeHtml(org.id)}" ${org.id === state.selectedOrgId ? 'selected' : ''}>${escapeHtml(org.name)}</option>`
+      )
+      .join('');
+    refreshPtSelect(orgSelect);
+    orgBar.hidden = false;
+  } else {
+    orgBar.hidden = true;
+  }
+
+  const banner = $('local-repo-banner');
+  if (state.localRepo?.isCodeup) {
+    const r = state.localRepo;
+    banner.innerHTML = `
+      <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+        <span>当前工作区：</span>
+        <strong>${escapeHtml(r.repoName || r.repoFullPath)}</strong>
+        <span> · </span>
+        <code>${escapeHtml(r.currentBranch)}</code>
+      </div>
+      ${r.webUrl ? `<button class="pt-link-btn" type="button" id="btn-open-local-repo">打开 ↗</button>` : ''}
+    `;
+    banner.hidden = false;
+    $('btn-open-local-repo')?.addEventListener('click', () => openExternal(r.webUrl));
+  } else {
+    banner.hidden = true;
+  }
+}
+
+export function syncDailyFeatureVisibility() {
+  const enabled = isDailyEnabled();
+  const tabBtn = $('tab-btn-daily');
+  if (tabBtn) tabBtn.hidden = !enabled;
+  if (!enabled && state.activeTab === 'daily') {
+    setActiveTab('pull-requests');
+  }
+}
+
+export function setActiveTab(tabName) {
+  if (tabName === 'daily' && !isDailyEnabled()) {
+    tabName = 'pull-requests';
+  }
+  state.activeTab = tabName;
+  if (tabName !== 'pull-requests') {
+    actions.closeMrDetail();
+  }
+  if (tabName !== 'workitems') {
+    actions.closeWiDetail();
+  }
+  document.querySelectorAll('.pt-tab[data-tab]').forEach((btn) => {
+    const active = btn.dataset.tab === tabName;
+    btn.setAttribute('aria-current', active ? 'page' : 'false');
+  });
+  for (const id of ['pull-requests', 'workitems', 'daily', 'repositories', 'branches', 'settings']) {
+    $(`view-${id}`).hidden = id !== tabName;
+  }
+  if (tabName === 'settings') {
+    populateSettingsForm();
+  } else if (tabName === 'pull-requests' && state.selectedOrgId && state.changeRequests.length === 0) {
+    actions.loadChangeRequests();
+  } else if (tabName === 'workitems' && state.selectedOrgId) {
+    if (state.projects.length === 0) {
+      actions.loadProjects().then(() => {
+        if (state.wiProjectId) actions.loadWorkitems();
+      });
+    } else if (state.workitems.length === 0 && state.wiProjectId) {
+      actions.loadWorkitems();
+    }
+  } else if (tabName === 'daily' && state.selectedOrgId) {
+    if (state.projects.length === 0) {
+      actions.loadProjects().then(() => {
+        if (state.dailyProjectId) actions.loadDailyTasks();
+      });
+    } else if (state.dailyTasks.length === 0 && state.dailyProjectId) {
+      actions.loadDailyTasks();
+    } else {
+      actions.renderDailyView();
+    }
+  } else if (tabName === 'repositories' && state.selectedOrgId && state.repositories.length === 0) {
+    actions.loadRepositories(1);
+  } else if (tabName === 'branches' && state.selectedOrgId) {
+    if (getRepoCatalog().length === 0) {
+      actions.loadAllRepositoriesForDropdowns().then(() => {
+        const catalog = getRepoCatalog();
+        if (!state.branchRepoId && catalog[0]) {
+          state.branchRepoId = catalog[0].id;
+          $('branch-repo-select').value = state.branchRepoId;
+          refreshPtSelect($('branch-repo-select'));
+        }
+        if (state.branchRepoId) actions.loadBranches(1);
+      });
+    } else if (state.branchRepoId) {
+      actions.loadBranches(1);
+    }
+  }
+}
+
+export function populateSettingsForm() {
+  const cfg = state.config || {};
+  $('cfg-token').value = '';
+  $('cfg-token').placeholder = cfg.configured
+    ? `已配置（${cfg.tokenMasked}），留空保留当前令牌`
+    : '粘贴 pt- 开头的云效个人访问令牌...';
+  const userSummary = state.user
+    ? `已连接 ${state.user.name || state.user.username}（${state.organizations.length} 个组织） · `
+    : '';
+  $('cfg-token-hint').textContent = cfg.configured
+    ? `${userSummary}已保存至 ${cfg.envFilePath}（${cfg.tokenMasked}）`
+    : `保存位置：${cfg.envFilePath || '~/.yunxiao-plugin.env'}`;
+  $('cfg-api-base').value = cfg.apiBase || 'https://openapi-rdc.aliyuncs.com';
+  $('cfg-org-id').value = cfg.defaultOrgId || '';
+  $('cfg-hosts').value = cfg.codeupHosts || '';
+  $('btn-clear-token').hidden = !cfg.configured;
+
+  const activeSet = new Set(
+    String(cfg.toolsets || 'code-management,organization-management')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+  const allEnabled = activeSet.has('all');
+  document.querySelectorAll('input[name="toolset"]').forEach((box) => {
+    box.checked = allEnabled || activeSet.has(box.value);
+  });
+  const dailyToggle = $('cfg-enable-daily');
+  if (dailyToggle) {
+    dailyToggle.checked = isDailyEnabled();
+  }
+}
+
+export function showSettingsFeedback(message, isError = false) {
+  const box = $('settings-feedback');
+  box.textContent = message;
+  box.className = `pt-inline-status ${isError ? 'is-error' : 'is-success'}`;
+  box.hidden = false;
+}
+
+export async function hydrateFromBootstrap(data) {
+  if (!data) return;
+  state.config = data.config || state.config;
+  state.user = data.user || null;
+  state.organizations = data.organizations || [];
+  state.selectedOrgId = data.selectedOrgId || state.organizations[0]?.id || '';
+  state.localRepo = data.localRepo || null;
+  if (data.initialStateFilter) state.mrStateFilter = data.initialStateFilter;
+  if (data.initialSearch !== undefined) {
+    state.mrSearch = data.initialSearch;
+    $('mr-search').value = state.mrSearch;
+  }
+
+  renderHeader();
+  syncDailyFeatureVisibility();
+  populateSettingsForm();
+
+  if (data.connectionError) {
+    showSettingsFeedback(`连接校验失败：${data.connectionError}`, true);
+  }
+
+  const targetTab = data.initialTab || (state.user ? 'pull-requests' : 'settings');
+  setActiveTab(targetTab);
+
+  if (state.user && state.selectedOrgId) {
+    state.mrPage = 1;
+    state.mrGroupsPage = 1;
+    state.wiPage = 1;
+    state.repoPage = 1;
+    state.branchPage = 1;
+    const initLoads = [actions.loadAllRepositoriesForDropdowns(), actions.loadChangeRequests(1), actions.loadProjects()];
+    if (state.mrViewMode === 'grouped') initLoads.push(actions.loadMrGroups(true));
+    await Promise.all(initLoads);
+    const postProjectLoads = [];
+    if (state.wiProjectId) postProjectLoads.push(actions.loadWorkitems(1));
+    if (isDailyEnabled() && state.dailyProjectId) postProjectLoads.push(actions.loadDailyTasks());
+    if (state.activeTab === 'branches' && state.branchRepoId) postProjectLoads.push(actions.loadBranches(1));
+    if (postProjectLoads.length > 0) await Promise.all(postProjectLoads);
+  } else {
+    actions.renderMrList();
+    actions.renderWorkitemList();
+    actions.renderDailyView();
+    actions.renderRepoList();
+    actions.renderBranchList();
+  }
+}
+
+export function collectSelectedToolsets() {
+  const checked = Array.from(document.querySelectorAll('input[name="toolset"]:checked')).map((el) => el.value);
+  return checked.length > 0 ? checked.join(',') : 'code-management,organization-management';
+}
+
+export async function handleSaveOrTestConfig(testOnly = false) {
+  const saveBtn = $('btn-save-config');
+  const testBtn = $('btn-test-config');
+  saveBtn.disabled = true;
+  testBtn.disabled = true;
+  $('settings-feedback').hidden = true;
+
+  try {
+    const payload = {
+      token: $('cfg-token').value.trim() || undefined,
+      apiBase: $('cfg-api-base').value.trim() || undefined,
+      defaultOrgId: $('cfg-org-id').value.trim(),
+      toolsets: collectSelectedToolsets(),
+      codeupHosts: $('cfg-hosts').value.trim(),
+      enableDailyReport: Boolean($('cfg-enable-daily')?.checked),
+      testOnly,
+    };
+
+    const res = await callTool('yunxiao_app_save_config', payload);
+    state.user = res.user;
+    state.organizations = res.organizations || [];
+    state.config = res.config || state.config;
+    if (!state.selectedOrgId && state.organizations[0]) {
+      state.selectedOrgId = state.organizations[0].id;
+    }
+
+    renderHeader();
+    populateSettingsForm();
+    flashButtonLabel(testOnly ? testBtn : saveBtn, testOnly ? '连接正常 ✓' : '已保存 ✓', 1800);
+
+    if (!testOnly && state.selectedOrgId) {
+      state.repositories = [];
+      state.allRepositories = [];
+      state.allRepoTotal = 0;
+      state.repoPagination = null;
+      state.repoPage = 1;
+      state.changeRequests = [];
+      state.mrPagination = null;
+      state.mrPage = 1;
+      state.branches = [];
+      state.branchPagination = null;
+      state.branchPage = 1;
+      state.projects = [];
+      state.workitems = [];
+      state.wiPagination = null;
+      state.wiPage = 1;
+      state.dailyTasks = [];
+      state.dailyServerTotal = 0;
+      state.dailyMissingPage = 1;
+      state.dailyWrittenPage = 1;
+      state.dailyFillAllArmed = false;
+      state.dailyProjectId = '';
+      state.orgMembers = [];
+      state.orgMembersOrgId = '';
+      state.taskCreateMeta = null;
+      state.wiProjectId = '';
+      state.wiStatusFilter = '';
+      const orgLoads = [actions.loadAllRepositoriesForDropdowns(), actions.loadChangeRequests(1), actions.loadProjects()];
+    if (state.mrViewMode === 'grouped') orgLoads.push(actions.loadMrGroups(true));
+    await Promise.all(orgLoads);
+      const postSaves = [];
+      if (state.wiProjectId) postSaves.push(actions.loadWorkitems(1));
+      if (isDailyEnabled() && state.dailyProjectId) postSaves.push(actions.loadDailyTasks());
+      if (postSaves.length > 0) await Promise.all(postSaves);
+    }
+  } catch (err) {
+    showSettingsFeedback(err.message, true);
+  } finally {
+    if (!saveBtn.textContent.includes('✓')) saveBtn.disabled = false;
+    if (!testBtn.textContent.includes('✓')) testBtn.disabled = false;
+  }
+}

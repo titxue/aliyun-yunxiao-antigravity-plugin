@@ -21852,6 +21852,7 @@ function getSafeConfigStatus(pluginRoot = "") {
     defaultOrgId: (cfg.YUNXIAO_ORG_ID || "").trim(),
     toolsets: (cfg.DEVOPS_TOOLSETS || DEFAULT_TOOLSETS).trim(),
     codeupHosts: (cfg.CODEUP_HOSTS || "").trim(),
+    enableDailyReport: /^(1|true|yes|on)$/i.test(String(cfg.YUNXIAO_ENABLE_DAILY_REPORT || "").trim()),
     envFilePath: getEnvFilePath(),
     patConsoleUrl: PAT_CONSOLE_URL
   };
@@ -21888,6 +21889,10 @@ function saveEnvConfig(patch = {}) {
     if (cleaned) next.CODEUP_HOSTS = cleaned;
     else delete next.CODEUP_HOSTS;
   }
+  if (typeof patch.enableDailyReport === "boolean") {
+    if (patch.enableDailyReport) next.YUNXIAO_ENABLE_DAILY_REPORT = "true";
+    else delete next.YUNXIAO_ENABLE_DAILY_REPORT;
+  }
   const lines = [
     "# Alibaba Cloud Yunxiao Antigravity Plugin Configuration",
     "# Managed by aliyun-yunxiao Workbench (do NOT commit this file to Git)"
@@ -21897,7 +21902,8 @@ function saveEnvConfig(patch = {}) {
     "YUNXIAO_API_BASE",
     "YUNXIAO_ORG_ID",
     "DEVOPS_TOOLSETS",
-    "CODEUP_HOSTS"
+    "CODEUP_HOSTS",
+    "YUNXIAO_ENABLE_DAILY_REPORT"
   ];
   const seen = /* @__PURE__ */ new Set();
   for (const key of orderedKeys) {
@@ -22339,6 +22345,65 @@ function parsePaginationHeaders(headers, fallbackPage = 1, fallbackPerPage = 20,
   const hasNext = totalPages !== null ? page < totalPages : nextPage !== null ? nextPage > page : itemCount >= perPage;
   return { page, perPage, total, totalPages, hasPrev, hasNext };
 }
+function isGroupableBranchName(branch) {
+  const name = String(branch || "").trim().toLowerCase();
+  if (!name) return false;
+  const generic = /* @__PURE__ */ new Set([
+    "main",
+    "master",
+    "prod",
+    "production",
+    "test",
+    "testing",
+    "stage",
+    "staging",
+    "pre",
+    "preprod",
+    "dev",
+    "develop",
+    "development",
+    "release",
+    "uat",
+    "beta",
+    "alpha",
+    "hotfix",
+    "trunk"
+  ]);
+  return !generic.has(name);
+}
+function summarizeBranchGroup(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const opened = list.filter((m) => m.state === "opened").length;
+  const merged = list.filter((m) => m.state === "merged").length;
+  const closed = list.filter((m) => m.state === "closed").length;
+  const conflicts = list.filter((m) => m.state === "opened" && m.hasConflict).length;
+  const repoCount = new Set(list.map((m) => String(m.projectId || m.repoName || m.id))).size;
+  let status = "closed";
+  if (opened > 0 && merged > 0) status = "partial_merged";
+  else if (conflicts > 0) status = "has_conflict";
+  else if (opened === 0 && merged > 0) status = "all_merged";
+  else if (opened > 0) status = "all_opened";
+  return {
+    total: list.length,
+    repoCount,
+    opened,
+    merged,
+    closed,
+    conflicts,
+    status
+  };
+}
+var mrSnapshotCache = /* @__PURE__ */ new Map();
+var MR_SNAPSHOT_TTL_MS = 30 * 1e3;
+function invalidateMrSnapshotCache(orgId = "") {
+  if (orgId) {
+    for (const k of mrSnapshotCache.keys()) {
+      if (k.startsWith(`${orgId}:`)) mrSnapshotCache.delete(k);
+    }
+  } else {
+    mrSnapshotCache.clear();
+  }
+}
 var YunxiaoApiClient = class {
   constructor({ token, apiBase = DEFAULT_API_BASE } = {}) {
     this.token = (token || "").trim();
@@ -22475,6 +22540,166 @@ var YunxiaoApiClient = class {
   async listChangeRequests(args) {
     const { items } = await this.listChangeRequestsPaged(args);
     return items;
+  }
+  async getCrossRepoMrSnapshot({ orgId, includeClosed = false, forceRefresh = false }) {
+    if (!orgId) throw new Error("\u7F3A\u5C11\u7EC4\u7EC7 ID\uFF08organizationId\uFF09\u3002");
+    const cacheKey = `${orgId}:${includeClosed ? "withClosed" : "std"}`;
+    const cached2 = mrSnapshotCache.get(cacheKey);
+    if (!forceRefresh && cached2 && Date.now() - cached2.fetchedAt < MR_SNAPSHOT_TTL_MS) {
+      return cached2;
+    }
+    const PER_PAGE = 100;
+    const baseReqs = [
+      this.listChangeRequestsPaged({ orgId, state: "opened", page: 1, perPage: PER_PAGE }),
+      this.listChangeRequestsPaged({ orgId, state: "merged", page: 1, perPage: PER_PAGE })
+    ];
+    if (includeClosed) {
+      baseReqs.push(this.listChangeRequestsPaged({ orgId, state: "closed", page: 1, perPage: PER_PAGE }));
+    }
+    const [op1, mg1, cl1] = await Promise.all(baseReqs);
+    const extraReqs = [];
+    const opPages = Math.min(Number(op1.pagination?.totalPages) || 1, 5);
+    for (let p = 2; p <= opPages; p += 1) {
+      extraReqs.push(this.listChangeRequestsPaged({ orgId, state: "opened", page: p, perPage: PER_PAGE }));
+    }
+    const mgPages = Math.min(Number(mg1.pagination?.totalPages) || 1, 2);
+    for (let p = 2; p <= mgPages; p += 1) {
+      extraReqs.push(this.listChangeRequestsPaged({ orgId, state: "merged", page: p, perPage: PER_PAGE }));
+    }
+    const extraRes = extraReqs.length > 0 ? await Promise.all(extraReqs) : [];
+    const byKey = /* @__PURE__ */ new Map();
+    const collect = (arr) => {
+      for (const mr of arr || []) {
+        const k = `${mr.projectId || ""}:${mr.localId || mr.id}`;
+        if (!byKey.has(k)) byKey.set(k, mr);
+      }
+    };
+    collect(op1.items);
+    collect(mg1.items);
+    if (cl1) collect(cl1.items);
+    for (const r of extraRes) collect(r.items);
+    const snapshot = {
+      items: [...byKey.values()],
+      openedTotal: op1.pagination?.total ?? op1.items.length,
+      fetchedAt: Date.now()
+    };
+    mrSnapshotCache.set(cacheKey, snapshot);
+    return snapshot;
+  }
+  async findBranchRelatedChangeRequests({ orgId, sourceBranch, targetBranch = "", forceRefresh = false }) {
+    if (!orgId) throw new Error("\u7F3A\u5C11\u7EC4\u7EC7 ID\uFF08organizationId\uFF09\u3002");
+    const src = String(sourceBranch || "").trim();
+    const tgt = String(targetBranch || "").trim();
+    if (!src || !isGroupableBranchName(src)) {
+      return {
+        groupable: false,
+        sourceBranch: src,
+        targetBranch: tgt,
+        items: [],
+        summary: summarizeBranchGroup([])
+      };
+    }
+    const snapshot = await this.getCrossRepoMrSnapshot({ orgId, forceRefresh });
+    const stateRank = { opened: 0, merged: 1, closed: 2 };
+    const matched = snapshot.items.filter((m) => m.sourceBranch === src && (!tgt || m.targetBranch === tgt)).sort((a, b) => {
+      const sr = (stateRank[a.state] ?? 9) - (stateRank[b.state] ?? 9);
+      if (sr !== 0) return sr;
+      if (a.state === "opened" && Boolean(a.hasConflict) !== Boolean(b.hasConflict)) {
+        return a.hasConflict ? -1 : 1;
+      }
+      return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    });
+    return {
+      groupable: true,
+      sourceBranch: src,
+      targetBranch: tgt,
+      items: matched,
+      summary: summarizeBranchGroup(matched)
+    };
+  }
+  async listCrossRepoChangeRequestGroups({
+    orgId,
+    state = "opened",
+    projectIds = "",
+    authorIds = "",
+    reviewerIds = "",
+    search = "",
+    forceRefresh = false
+  }) {
+    if (!orgId) throw new Error("\u7F3A\u5C11\u7EC4\u7EC7 ID\uFF08organizationId\uFF09\u3002");
+    const snapshot = await this.getCrossRepoMrSnapshot({
+      orgId,
+      includeClosed: state === "closed",
+      forceRefresh
+    });
+    const buckets = /* @__PURE__ */ new Map();
+    for (const mr of snapshot.items) {
+      if (!isGroupableBranchName(mr.sourceBranch)) continue;
+      const key = `${mr.sourceBranch}::${mr.targetBranch}`;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(mr);
+    }
+    const stateRank = { opened: 0, merged: 1, closed: 2 };
+    const q = String(search || "").trim().toLowerCase();
+    const projFilter = String(projectIds || "").trim();
+    const authorFilter = String(authorIds || "").trim();
+    const reviewerFilter = String(reviewerIds || "").trim();
+    const groups = [];
+    for (const [key, list] of buckets.entries()) {
+      const repoSet = new Set(list.map((m) => String(m.projectId || m.repoName || m.id)));
+      if (repoSet.size < 2) continue;
+      if (state && !list.some((m) => m.state === state)) continue;
+      if (projFilter && !list.some((m) => String(m.projectId) === projFilter)) continue;
+      if (authorFilter && !list.some((m) => String(m.authorId) === authorFilter)) continue;
+      if (reviewerFilter && !list.some(
+        (m) => Array.isArray(m.reviewers) && m.reviewers.some((r) => String(r.id) === reviewerFilter || r.name === reviewerFilter)
+      )) {
+        continue;
+      }
+      if (q) {
+        const hit = list.some(
+          (m) => m.sourceBranch.toLowerCase().includes(q) || m.targetBranch.toLowerCase().includes(q) || m.title.toLowerCase().includes(q) || m.repoName.toLowerCase().includes(q) || m.authorName.toLowerCase().includes(q) || String(m.localId).toLowerCase().includes(q)
+        );
+        if (!hit) continue;
+      }
+      list.sort((a, b) => {
+        const sr = (stateRank[a.state] ?? 9) - (stateRank[b.state] ?? 9);
+        if (sr !== 0) return sr;
+        if (a.state === "opened" && Boolean(a.hasConflict) !== Boolean(b.hasConflict)) {
+          return a.hasConflict ? -1 : 1;
+        }
+        return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      });
+      const summary = summarizeBranchGroup(list);
+      const latestUpdatedAt = list.reduce(
+        (max, m) => String(m.updatedAt || "") > max ? String(m.updatedAt || "") : max,
+        ""
+      );
+      const authors = [...new Set(list.map((m) => m.authorName).filter(Boolean))];
+      groups.push({
+        key,
+        sourceBranch: list[0].sourceBranch,
+        targetBranch: list[0].targetBranch,
+        authors,
+        latestUpdatedAt,
+        summary,
+        items: list
+      });
+    }
+    groups.sort((a, b) => String(b.latestUpdatedAt || "").localeCompare(String(a.latestUpdatedAt || "")));
+    const partialMergedGroups = groups.filter((g) => g.summary.status === "partial_merged").length;
+    const conflictGroups = groups.filter((g) => g.summary.conflicts > 0).length;
+    const totalMrsInGroups = groups.reduce((acc, g) => acc + g.items.length, 0);
+    return {
+      groups,
+      summary: {
+        totalGroups: groups.length,
+        partialMergedGroups,
+        conflictGroups,
+        totalMrsInGroups,
+        scannedOpened: snapshot.openedTotal
+      }
+    };
   }
   async getChangeRequest({ orgId, repositoryId, localId }) {
     if (!orgId || !repositoryId || !localId) {
@@ -22696,6 +22921,7 @@ var YunxiaoApiClient = class {
         body
       }
     );
+    invalidateMrSnapshotCache(orgId);
     return normalizeChangeRequest(raw?.result || raw, orgId);
   }
   // ==================== Projex (Requirements & Tasks) ====================
@@ -23438,6 +23664,7 @@ function createWorkbenchServer() {
         defaultOrgId: external_exports.string().optional(),
         toolsets: external_exports.string().optional(),
         codeupHosts: external_exports.string().optional(),
+        enableDailyReport: external_exports.boolean().optional(),
         testOnly: external_exports.boolean().optional()
       },
       _meta: APP_ONLY_META
@@ -23461,7 +23688,8 @@ function createWorkbenchServer() {
             apiBase,
             defaultOrgId: args.defaultOrgId,
             toolsets: args.toolsets,
-            codeupHosts: args.codeupHosts
+            codeupHosts: args.codeupHosts,
+            enableDailyReport: args.enableDailyReport
           });
         }
         const safeConfig = getSafeConfigStatus(pluginRoot);
@@ -23475,6 +23703,34 @@ function createWorkbenchServer() {
             config: safeConfig
           },
           args.testOnly ? "\u8FDE\u63A5\u6D4B\u8BD5\u6210\u529F" : "\u4EE4\u724C\u9A8C\u8BC1\u901A\u8FC7\u5E76\u5DF2\u4FDD\u5B58"
+        );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_save_preferences",
+    {
+      title: "\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u529F\u80FD\u504F\u597D",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5373\u65F6\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u53EF\u9009\u529F\u80FD\u5F00\u5173\uFF08\u5982\u662F\u5426\u542F\u7528\u4E2A\u4EBA\u65E5\u62A5\u770B\u677F\uFF09\u5230 ~/.yunxiao-plugin.env\u3002",
+      inputSchema: {
+        enableDailyReport: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const savedPath = saveEnvConfig({
+          enableDailyReport: typeof args.enableDailyReport === "boolean" ? args.enableDailyReport : void 0
+        });
+        return appResult(
+          {
+            ok: true,
+            savedPath,
+            config: getSafeConfigStatus(pluginRoot)
+          },
+          "\u5DF2\u4FDD\u5B58\u5DE5\u4F5C\u53F0\u504F\u597D\u8BBE\u7F6E"
         );
       } catch (err) {
         return appError(err);
@@ -23550,6 +23806,55 @@ function createWorkbenchServer() {
         const client = createClientFromConfig(pluginRoot);
         const { items: changeRequests, pagination } = await client.listChangeRequestsPaged(args);
         return appResult({ ok: true, changeRequests, pagination }, `Loaded ${changeRequests.length} MRs`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_list_mr_groups",
+    {
+      title: "\u5217\u51FA\u8DE8\u4ED3\u8054\u52A8 MR \u5206\u7EC4",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u6309\u76F8\u540C\u6E90\u5206\u652F\u548C\u76EE\u6807\u5206\u652F\u805A\u5408\u8DE8\u4ED3\u5E93\u8054\u52A8 MR\uFF0C\u5E76\u8FD4\u56DE\u9632\u6F0F\u5408\u8DE8\u72B6\u6001\u6458\u8981\u3002",
+      inputSchema: {
+        orgId: external_exports.string(),
+        state: external_exports.enum(["opened", "merged", "closed", ""]).optional(),
+        projectIds: external_exports.string().optional(),
+        authorIds: external_exports.string().optional(),
+        reviewerIds: external_exports.string().optional(),
+        search: external_exports.string().optional(),
+        forceRefresh: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const result = await client.listCrossRepoChangeRequestGroups(args);
+        return appResult({ ok: true, ...result }, `Loaded ${result.groups.length} cross-repo MR groups`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_find_branch_mrs",
+    {
+      title: "\u67E5\u8BE2\u540C\u5206\u652F\u5144\u5F1F MR \u4E0E\u9632\u6F0F\u5408\u72B6\u6001",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u8DE8\u4ED3\u5E93\u4E0E\u8DE8\u72B6\u6001\u67E5\u8BE2\u5171\u4EAB\u540C\u4E00\u6E90\u5206\u652F\u4E0E\u76EE\u6807\u5206\u652F\u7684\u5173\u8054 MR\u3002",
+      inputSchema: {
+        orgId: external_exports.string(),
+        sourceBranch: external_exports.string(),
+        targetBranch: external_exports.string().optional(),
+        forceRefresh: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const result = await client.findBranchRelatedChangeRequests(args);
+        return appResult({ ok: true, ...result }, `Found ${result.items.length} branch MRs`);
       } catch (err) {
         return appError(err);
       }

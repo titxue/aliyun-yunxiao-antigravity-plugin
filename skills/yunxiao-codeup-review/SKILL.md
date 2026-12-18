@@ -44,7 +44,18 @@ Classify every finding strictly by severity:
 
 **High-signal rule**: Never invent issues just to appear thorough. If the MR is solid, explicitly say it looks ready to merge and note what you verified.
 
-## Step 4: Present Report First, Post Comments Only on Confirmation
+## Step 4: Cross-Repo Joint Review (When Reviewing Linked Microservice MRs)
+
+When reviewing a multi-repo change set (e.g., triggered by **「联合 AI Review」** on sibling MRs sharing the same `sourceBranch -> targetBranch`):
+
+1. Fetch details and diffs for **every** MR in the group before drawing conclusions.
+2. In addition to per-repo issues, explicitly evaluate cross-service concerns:
+   - **接口契约与字段对齐**：上下游 URL 路径、请求/响应字段名、数据类型、枚举值、错误码是否两端完全一致。
+   - **发版顺序与灰度兼容性**：是否存在「必须先发服务 A 再发服务 B」的硬依赖，以及发版窗口期内旧版调用新版或新版调用旧版是否会报错。
+   - **防漏合与回滚安全性**：核对同分支各仓库的合并状态（提示哪些已合、哪些仍未合或存在冲突），评估单个服务回滚时是否会破坏另一个服务。
+3. In the report, output a **跨仓联动总览表** (repo / MR / state / risk level / recommended rollout order) before listing per-repo findings.
+
+## Step 5: Present Report First, Post Comments Only on Confirmation
 
 1. Output the structured review report directly to the user:
    - **总体结论**：`建议合入` / `建议修改后合入` / `阻塞（存在 Blocker）`
