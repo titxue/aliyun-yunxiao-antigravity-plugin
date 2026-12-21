@@ -118,6 +118,26 @@ export async function startReviewConversation(message, title) {
   await window.sidecar.agent.startConversation(message, title);
 }
 
+export async function startNewAgentConversation(text, title = '') {
+  if (isSidecarRuntime) {
+    if (typeof window.sidecar?.agent?.startConversation === 'function') {
+      await window.sidecar.agent.startConversation(text, title || undefined);
+      return 'new';
+    }
+    if (typeof window.sidecar?.agent?.sendMessage === 'function') {
+      await window.sidecar.agent.sendMessage(text);
+      return 'current';
+    }
+    throw new Error('当前视图不支持向对话发送消息');
+  }
+  await app.sendMessage({
+    role: 'user',
+    content: [{ type: 'text', text }],
+    _meta: { 'com.google.antigravity/message': { target: 'new' } },
+  });
+  return 'new';
+}
+
 export async function sendAgentMessage(text) {
   if (isSidecarRuntime) {
     if (!window.sidecar?.agent?.sendMessage) {

@@ -3,7 +3,7 @@
  */
 
 import { $, actions, resolveMrRepoDisplay, state } from '../core/state.js';
-import { callTool, isSidecarRuntime, sendAgentMessage } from '../core/bridge.js';
+import { callTool, isSidecarRuntime, startNewAgentConversation } from '../core/bridge.js';
 import {
   escapeHtml,
   flashButtonLabel,
@@ -264,7 +264,10 @@ export function renderDailyView() {
   const todayBtn = $('btn-daily-write-today');
   const aiTodayBtn = $('btn-daily-ai-today');
   const fillAllBtn = $('btn-daily-fill-all');
-  const canMessage = Boolean(state.capabilities?.message);
+  const canMessage = Boolean(
+    state.capabilities?.message ||
+      (isSidecarRuntime && typeof window.sidecar?.agent?.startConversation === 'function')
+  );
   if (!missingEl || !writtenEl) return;
 
   if (!state.config?.configured || !state.selectedOrgId || !state.user?.id) {
@@ -652,8 +655,12 @@ function formatDailyEvidenceForPrompt(evidence) {
 
 export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existingTask = null } = {}) {
   if (!state.selectedOrgId || !state.dailyProjectId || !state.user?.id || !isoDate) return;
-  if (!state.capabilities?.message) {
-    showErrorNotice('当前视图不支持向对话发送消息，请在右侧辅助栏打开工作台使用 AI 写日报。');
+  const canStart = Boolean(
+    state.capabilities?.message ||
+      (isSidecarRuntime && typeof window.sidecar?.agent?.startConversation === 'function')
+  );
+  if (!canStart) {
+    showErrorNotice('当前视图不支持启动 AI 会话，请在右侧云效面板中打开使用 AI 写日报。');
     return;
   }
 
@@ -705,11 +712,11 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
       '3. 写入成功后，在对话中展示完整的日报正文与云效任务链接供我核对。',
     ].join('\n');
 
-    await sendAgentMessage(prompt);
+    const mode = await startNewAgentConversation(prompt, `云效日报 ${isoDate}`);
     if (triggerBtn) {
       triggerBtn.textContent = origText;
       triggerBtn.disabled = false;
-      flashButtonLabel(triggerBtn, '已交给 AI ✓', 2200);
+      flashButtonLabel(triggerBtn, mode === 'new' ? '已开新会话 ✓' : '已交给 AI ✓', 2200);
     }
   } catch (err) {
     if (triggerBtn) {
