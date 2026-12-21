@@ -553,85 +553,163 @@ export function renderDailyView() {
   }
 }
 
-export async function loadDailyTasks() {
+const DAILY_SWR_STORAGE_KEY = 'yunxiao_daily_tasks_swr_v1';
+const DAILY_SWR_TTL_MS = 5 * 60_000;
+
+function readDailySwrSnapshot(key) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DAILY_SWR_STORAGE_KEY) || '{}');
+    const entry = raw?.[key];
+    if (!entry || !Array.isArray(entry.tasks)) return null;
+    if (Date.now() - Number(entry.savedAt || 0) > DAILY_SWR_TTL_MS) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeDailySwrSnapshot(key, tasks, serverTotal) {
+  try {
+    const compact = (tasks || []).map((t) => ({
+      id: t.id,
+      serialNumber: t.serialNumber,
+      subject: t.subject,
+      statusName: t.statusName,
+      statusTone: t.statusTone,
+      planStartDate: t.planStartDate,
+      planEndDate: t.planEndDate,
+      estimatedHours: t.estimatedHours,
+      updatedAt: t.updatedAt,
+      webUrl: t.webUrl,
+    }));
+    const raw = JSON.parse(localStorage.getItem(DAILY_SWR_STORAGE_KEY) || '{}');
+    raw[key] = { savedAt: Date.now(), tasks: compact, serverTotal };
+    const keys = Object.keys(raw);
+    if (keys.length > 4) {
+      keys
+        .sort((a, b) => (raw[b]?.savedAt || 0) - (raw[a]?.savedAt || 0))
+        .slice(4)
+        .forEach((k) => delete raw[k]);
+    }
+    localStorage.setItem(DAILY_SWR_STORAGE_KEY, JSON.stringify(raw));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+let dailyLoadPromise = null;
+
+export async function loadDailyTasks({ forceRefresh = false } = {}) {
   if (!state.selectedOrgId || !state.dailyProjectId || !state.user?.id) return;
+  if (dailyLoadPromise && !forceRefresh) return dailyLoadPromise;
+
   const reqOrgId = state.selectedOrgId;
   const reqSpaceId = state.dailyProjectId;
   const reqUserId = state.user.id;
-  state.loading.daily = true;
+  const swrKey = `${reqOrgId}::${reqSpaceId}::${reqUserId}`;
+
   state.dailyFillAllArmed = false;
-  renderDailyView();
-  try {
-    const PER_PAGE = 100;
-    const MAX_PAGES = 20;
-    const firstRes = await callTool('yunxiao_app_list_workitems', {
-      orgId: reqOrgId,
-      spaceId: reqSpaceId,
-      category: 'Task',
-      scope: 'assigned',
-      userId: reqUserId,
-      page: 1,
-      perPage: PER_PAGE,
-    });
-    const byId = new Map();
-    const collect = (items) => {
-      for (const item of items || []) {
-        if (item?.id && !byId.has(item.id)) byId.set(item.id, item);
-      }
-    };
-    collect(firstRes.workitems);
 
-    const p1Meta = firstRes.pagination || {};
-    const totalPages = Number(p1Meta.totalPages) || 0;
-    if (totalPages > 1) {
-      const cap = Math.min(totalPages, MAX_PAGES);
-      const remainingPages = [];
-      for (let p = 2; p <= cap; p += 1) remainingPages.push(p);
-      const CONCURRENCY = 4;
-      for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
-        const chunk = remainingPages.slice(i, i + CONCURRENCY);
-        const results = await Promise.all(
-          chunk.map((pageNum) =>
-            callTool('yunxiao_app_list_workitems', {
-              orgId: reqOrgId,
-              spaceId: reqSpaceId,
-              category: 'Task',
-              scope: 'assigned',
-              userId: reqUserId,
-              page: pageNum,
-              perPage: PER_PAGE,
-            })
-          )
-        );
-        for (const r of results) collect(r.workitems);
-      }
-    } else if (p1Meta.hasNext) {
-      let pageNum = 2;
-      while (pageNum <= MAX_PAGES) {
-        const nextRes = await callTool('yunxiao_app_list_workitems', {
-          orgId: reqOrgId,
-          spaceId: reqSpaceId,
-          category: 'Task',
-          scope: 'assigned',
-          userId: reqUserId,
-          page: pageNum,
-          perPage: PER_PAGE,
-        });
-        collect(nextRes.workitems);
-        if (!nextRes.pagination?.hasNext || (nextRes.workitems || []).length === 0) break;
-        pageNum += 1;
-      }
+  let hasWarmData = state.dailyTasks.length > 0;
+  if (!forceRefresh && !hasWarmData) {
+    const snapshot = readDailySwrSnapshot(swrKey);
+    if (snapshot) {
+      state.dailyTasks = snapshot.tasks;
+      state.dailyServerTotal = Number(snapshot.serverTotal) || snapshot.tasks.length;
+      hasWarmData = true;
+      state.loading.daily = false;
+      renderDailyView();
     }
+  }
 
-    if (state.selectedOrgId === reqOrgId && state.dailyProjectId === reqSpaceId) {
-      state.dailyTasks = [...byId.values()];
-      state.dailyServerTotal = typeof p1Meta.total === 'number' ? p1Meta.total : state.dailyTasks.length;
-    }
-  } catch (err) {
-    showErrorNotice(`加载本人日报失败：${err.message}`);
-  } finally {
-    state.loading.daily = false;
+  if (!hasWarmData) {
+    state.loading.daily = true;
     renderDailyView();
+  }
+
+  const run = (async () => {
+    try {
+      const PER_PAGE = 100;
+      const MAX_PAGES = 20;
+      const firstRes = await callTool('yunxiao_app_list_workitems', {
+        orgId: reqOrgId,
+        spaceId: reqSpaceId,
+        category: 'Task',
+        scope: 'assigned',
+        userId: reqUserId,
+        page: 1,
+        perPage: PER_PAGE,
+      });
+      const byId = new Map();
+      const collect = (items) => {
+        for (const item of items || []) {
+          if (item?.id && !byId.has(item.id)) byId.set(item.id, item);
+        }
+      };
+      collect(firstRes.workitems);
+
+      const p1Meta = firstRes.pagination || {};
+      const totalPages = Number(p1Meta.totalPages) || 0;
+      if (totalPages > 1) {
+        const cap = Math.min(totalPages, MAX_PAGES);
+        const remainingPages = [];
+        for (let p = 2; p <= cap; p += 1) remainingPages.push(p);
+        const CONCURRENCY = 4;
+        for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
+          const chunk = remainingPages.slice(i, i + CONCURRENCY);
+          const results = await Promise.all(
+            chunk.map((pageNum) =>
+              callTool('yunxiao_app_list_workitems', {
+                orgId: reqOrgId,
+                spaceId: reqSpaceId,
+                category: 'Task',
+                scope: 'assigned',
+                userId: reqUserId,
+                page: pageNum,
+                perPage: PER_PAGE,
+              })
+            )
+          );
+          for (const r of results) collect(r.workitems);
+        }
+      } else if (p1Meta.hasNext) {
+        let pageNum = 2;
+        while (pageNum <= MAX_PAGES) {
+          const nextRes = await callTool('yunxiao_app_list_workitems', {
+            orgId: reqOrgId,
+            spaceId: reqSpaceId,
+            category: 'Task',
+            scope: 'assigned',
+            userId: reqUserId,
+            page: pageNum,
+            perPage: PER_PAGE,
+          });
+          collect(nextRes.workitems);
+          if (!nextRes.pagination?.hasNext || (nextRes.workitems || []).length === 0) break;
+          pageNum += 1;
+        }
+      }
+
+      if (state.selectedOrgId === reqOrgId && state.dailyProjectId === reqSpaceId) {
+        state.dailyTasks = [...byId.values()];
+        state.dailyServerTotal = typeof p1Meta.total === 'number' ? p1Meta.total : state.dailyTasks.length;
+        writeDailySwrSnapshot(swrKey, state.dailyTasks, state.dailyServerTotal);
+      }
+    } catch (err) {
+      if (!hasWarmData) {
+        showErrorNotice(`加载本人日报失败：${err.message}`);
+      }
+    } finally {
+      state.loading.daily = false;
+      renderDailyView();
+    }
+  })();
+
+  dailyLoadPromise = run;
+  try {
+    await run;
+  } finally {
+    if (dailyLoadPromise === run) dailyLoadPromise = null;
   }
 }
 

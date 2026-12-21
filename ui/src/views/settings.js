@@ -233,9 +233,14 @@ export async function hydrateFromBootstrap(data) {
         if (state.projects.length === 0) {
           await actions.loadProjects();
         }
+        const bgTasks = [];
         if (state.wiProjectId && state.workitems.length === 0) {
-          await actions.loadWorkitems(1);
+          bgTasks.push(actions.loadWorkitems(1));
         }
+        if (isDailyEnabled() && state.dailyProjectId && state.dailyTasks.length === 0) {
+          bgTasks.push(actions.loadDailyTasks());
+        }
+        if (bgTasks.length > 0) await Promise.all(bgTasks);
       })();
     }
   } else {
