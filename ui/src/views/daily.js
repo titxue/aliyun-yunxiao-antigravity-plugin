@@ -255,6 +255,14 @@ export function updateDailyTabBadge() {
     badge.classList.remove('is-warn');
     return;
   }
+  if (state.loading.daily && state.dailyTasks.length === 0) {
+    return;
+  }
+  if (!state.dailyLoadedOnce && state.dailyTasks.length === 0) {
+    badge.textContent = '0';
+    badge.classList.remove('is-warn');
+    return;
+  }
   const monthStats = computeDailyStats('month');
   const count = monthStats.missing.length;
   badge.textContent = String(count);
@@ -289,6 +297,9 @@ export function renderDailyView() {
   }
 
   if (state.loading.daily) {
+    if ($('daily-metric-today')) $('daily-metric-today').textContent = '同步中...';
+    if ($('daily-metric-missing')) $('daily-metric-missing').textContent = '—';
+    if ($('daily-metric-done')) $('daily-metric-done').textContent = '—';
     missingEl.innerHTML = skeletonHtml(3);
     writtenEl.innerHTML = skeletonHtml(3);
     fillAllBtn.hidden = true;
@@ -559,13 +570,32 @@ const DAILY_SWR_TTL_MS = 5 * 60_000;
 function readDailySwrSnapshot(key) {
   try {
     const raw = JSON.parse(localStorage.getItem(DAILY_SWR_STORAGE_KEY) || '{}');
-    const entry = raw?.[key];
+    let entry = raw?.[key];
+    // Fallback: match by orgId + userId if dailyProjectId wasn't resolved yet
+    if (!entry && key && key.includes('::*::')) {
+      const [orgPart, , userPart] = key.split('::');
+      const matchedKey = Object.keys(raw).find(
+        (k) => k.startsWith(`${orgPart}::`) && k.endsWith(`::${userPart}`)
+      );
+      if (matchedKey) entry = raw[matchedKey];
+    }
     if (!entry || !Array.isArray(entry.tasks)) return null;
     if (Date.now() - Number(entry.savedAt || 0) > DAILY_SWR_TTL_MS) return null;
     return entry;
   } catch {
     return null;
   }
+}
+
+export function hydrateDailyFromSwrCache() {
+  if (!state.selectedOrgId || !state.user?.id || state.dailyTasks.length > 0) return false;
+  const key = `${state.selectedOrgId}::${state.dailyProjectId || '*'}::${state.user.id}`;
+  const snapshot = readDailySwrSnapshot(key);
+  if (!snapshot) return false;
+  state.dailyTasks = snapshot.tasks;
+  state.dailyServerTotal = Number(snapshot.serverTotal) || snapshot.tasks.length;
+  state.dailyLoadedOnce = true;
+  return true;
 }
 
 function writeDailySwrSnapshot(key, tasks, serverTotal) {
@@ -616,6 +646,7 @@ export async function loadDailyTasks({ forceRefresh = false } = {}) {
     if (snapshot) {
       state.dailyTasks = snapshot.tasks;
       state.dailyServerTotal = Number(snapshot.serverTotal) || snapshot.tasks.length;
+      state.dailyLoadedOnce = true;
       hasWarmData = true;
       state.loading.daily = false;
       renderDailyView();
@@ -693,6 +724,7 @@ export async function loadDailyTasks({ forceRefresh = false } = {}) {
       if (state.selectedOrgId === reqOrgId && state.dailyProjectId === reqSpaceId) {
         state.dailyTasks = [...byId.values()];
         state.dailyServerTotal = typeof p1Meta.total === 'number' ? p1Meta.total : state.dailyTasks.length;
+        state.dailyLoadedOnce = true;
         writeDailySwrSnapshot(swrKey, state.dailyTasks, state.dailyServerTotal);
       }
     } catch (err) {

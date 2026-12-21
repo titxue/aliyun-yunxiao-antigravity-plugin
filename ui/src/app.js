@@ -40,6 +40,7 @@ import {
 } from './views/workitems.js';
 import {
   loadDailyIgnoredDates,
+  hydrateDailyFromSwrCache,
   loadDailyTasks,
   renderDailyView,
   submitBatchMissingDailyReports,
@@ -86,6 +87,7 @@ Object.assign(actions, {
   renderWorkitemList,
   loadProjects,
   loadWorkitems,
+  hydrateDailyFromSwrCache,
   renderDailyView,
   loadDailyTasks,
   updateDailyTabBadge,

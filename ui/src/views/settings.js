@@ -105,14 +105,23 @@ export function setActiveTab(tabName, { skipLoad = false } = {}) {
       actions.loadWorkitems();
     }
   } else if (tabName === 'daily' && state.selectedOrgId) {
+    actions.hydrateDailyFromSwrCache?.();
     if (state.projects.length === 0) {
+      if (state.dailyTasks.length === 0) state.loading.daily = true;
+      actions.renderDailyView();
       actions.loadProjects().then(() => {
-        if (state.dailyProjectId) actions.loadDailyTasks();
+        if (state.dailyProjectId) {
+          void actions.loadDailyTasks();
+        } else {
+          state.loading.daily = false;
+          actions.renderDailyView();
+        }
       });
     } else if (state.dailyTasks.length === 0 && state.dailyProjectId) {
-      actions.loadDailyTasks();
+      void actions.loadDailyTasks();
     } else {
       actions.renderDailyView();
+      if (state.dailyProjectId) void actions.loadDailyTasks();
     }
   } else if (tabName === 'repositories' && state.selectedOrgId && state.repositories.length === 0) {
     actions.loadRepositories(1);

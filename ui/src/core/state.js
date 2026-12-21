@@ -92,6 +92,7 @@ export const state = {
   dailyRange: 'month', // 'month' | '30d' | 'prev-month' | 'year' | 'all'
   dailyIncludeMakeup: false,
   dailyTasks: [],
+  dailyLoadedOnce: false,
   dailyServerTotal: 0,
   dailyMissingPage: 1,
   dailyWrittenPage: 1,
