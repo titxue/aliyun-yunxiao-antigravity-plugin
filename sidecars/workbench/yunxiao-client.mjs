@@ -662,6 +662,89 @@ export function stripRichTextToPlain(rawInput) {
   return text;
 }
 
+function escapeHtmlAttrAndText(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderInlineMarkdownToHtml(text) {
+  let out = escapeHtmlAttrAndText(text);
+  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>');
+  return out;
+}
+
+/**
+ * Convert structured Markdown into clean semantic HTML for Yunxiao Projex
+ * `formatType: 'RICHTEXT'` so the web UI renders crisp native typography
+ * instead of the legacy monospace Markdown previewer.
+ */
+export function markdownToYunxiaoRichHtml(rawInput) {
+  const input = String(rawInput || '').trim();
+  if (!input) return '';
+  if (/^<(?:article|div|p|h[1-6]|ul|ol)\b/i.test(input)) {
+    return input;
+  }
+
+  const lines = input.replace(/\r\n/g, '\n').split('\n');
+  const blocks = [];
+  let listType = ''; // 'ul' | 'ol'
+  let listItems = [];
+
+  const flushList = () => {
+    if (!listType || listItems.length === 0) {
+      listType = '';
+      listItems = [];
+      return;
+    }
+    const tag = listType;
+    blocks.push(`<${tag}>${listItems.map((item) => `<li>${item}</li>`).join('')}</${tag}>`);
+    listType = '';
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      flushList();
+      blocks.push(`<h3>${renderInlineMarkdownToHtml(headingMatch[1].trim())}</h3>`);
+      continue;
+    }
+
+    const ulMatch = rawLine.match(/^(\s*)[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      if (listType && listType !== 'ul') flushList();
+      listType = 'ul';
+      listItems.push(renderInlineMarkdownToHtml(ulMatch[2].trim()));
+      continue;
+    }
+
+    const olMatch = rawLine.match(/^(\s*)\d+[.)、]\s+(.+)$/);
+    if (olMatch) {
+      if (listType && listType !== 'ol') flushList();
+      listType = 'ol';
+      listItems.push(renderInlineMarkdownToHtml(olMatch[2].trim()));
+      continue;
+    }
+
+    flushList();
+    blocks.push(`<p>${renderInlineMarkdownToHtml(trimmed)}</p>`);
+  }
+  flushList();
+
+  return blocks.join('');
+}
+
 function normalizeProject(raw) {
   const statusObj = raw.status && typeof raw.status === 'object' ? raw.status : null;
   return {
@@ -1731,6 +1814,7 @@ export class YunxiaoApiClient {
     workitemId,
     subject,
     description,
+    formatType = 'MARKDOWN',
     status,
     assignedTo,
     priority,
@@ -1745,7 +1829,7 @@ export class YunxiaoApiClient {
     if (subject !== undefined) body.subject = String(subject).trim();
     if (description !== undefined) {
       body.description = String(description);
-      body.formatType = 'MARKDOWN';
+      body.formatType = formatType === 'RICHTEXT' ? 'RICHTEXT' : 'MARKDOWN';
     }
     if (status !== undefined && String(status).trim()) body.status = String(status).trim();
     if (assignedTo !== undefined && String(assignedTo).trim()) body.assignedTo = String(assignedTo).trim();
@@ -1786,6 +1870,7 @@ export class YunxiaoApiClient {
       throw new Error(`日报日期格式不正确：${cleanDate}（应为 YYYY-MM-DD）`);
     }
     const cleanDesc = String(description || '').trim();
+    const richDesc = cleanDesc ? markdownToYunxiaoRichHtml(cleanDesc) : '';
 
     // Duplicate guard: check if this user already has a Task titled with this date
     try {
@@ -1818,7 +1903,8 @@ export class YunxiaoApiClient {
           const updated = await this.updateWorkitem({
             orgId,
             workitemId: dup.id,
-            description: cleanDesc,
+            description: richDesc,
+            formatType: 'RICHTEXT',
             status: doneStatusId || undefined,
             category: 'Task',
           });
@@ -1855,7 +1941,8 @@ export class YunxiaoApiClient {
       workitemTypeId: meta.selectedTypeId,
       subject: cleanDate,
       assignedTo,
-      description: cleanDesc || undefined,
+      description: richDesc || undefined,
+      formatType: richDesc ? 'RICHTEXT' : 'MARKDOWN',
       customFieldValues,
       category: 'Task',
     });
@@ -2169,6 +2256,7 @@ export class YunxiaoApiClient {
     subject,
     assignedTo,
     description = '',
+    formatType = 'MARKDOWN',
     parentId = '',
     sprint = '',
     customFieldValues = null,
@@ -2185,7 +2273,7 @@ export class YunxiaoApiClient {
     };
     if (description && description.trim()) {
       body.description = description.trim();
-      body.formatType = 'MARKDOWN';
+      body.formatType = formatType === 'RICHTEXT' ? 'RICHTEXT' : 'MARKDOWN';
     }
     if (parentId && parentId.trim()) {
       body.parentId = parentId.trim();

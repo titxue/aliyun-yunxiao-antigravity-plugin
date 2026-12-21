@@ -22355,6 +22355,69 @@ ${"#".repeat(Math.min(4, Number(lvl) || 2))} ${heading}
   text = decodeHtmlEntities(text).replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   return text;
 }
+function escapeHtmlAttrAndText(str) {
+  return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function renderInlineMarkdownToHtml(text) {
+  let out = escapeHtmlAttrAndText(text);
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em>$1</em>");
+  return out;
+}
+function markdownToYunxiaoRichHtml(rawInput) {
+  const input = String(rawInput || "").trim();
+  if (!input) return "";
+  if (/^<(?:article|div|p|h[1-6]|ul|ol)\b/i.test(input)) {
+    return input;
+  }
+  const lines = input.replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let listType = "";
+  let listItems = [];
+  const flushList = () => {
+    if (!listType || listItems.length === 0) {
+      listType = "";
+      listItems = [];
+      return;
+    }
+    const tag = listType;
+    blocks.push(`<${tag}>${listItems.map((item) => `<li>${item}</li>`).join("")}</${tag}>`);
+    listType = "";
+    listItems = [];
+  };
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      flushList();
+      blocks.push(`<h3>${renderInlineMarkdownToHtml(headingMatch[1].trim())}</h3>`);
+      continue;
+    }
+    const ulMatch = rawLine.match(/^(\s*)[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      if (listType && listType !== "ul") flushList();
+      listType = "ul";
+      listItems.push(renderInlineMarkdownToHtml(ulMatch[2].trim()));
+      continue;
+    }
+    const olMatch = rawLine.match(/^(\s*)\d+[.)、]\s+(.+)$/);
+    if (olMatch) {
+      if (listType && listType !== "ol") flushList();
+      listType = "ol";
+      listItems.push(renderInlineMarkdownToHtml(olMatch[2].trim()));
+      continue;
+    }
+    flushList();
+    blocks.push(`<p>${renderInlineMarkdownToHtml(trimmed)}</p>`);
+  }
+  flushList();
+  return blocks.join("");
+}
 function normalizeProject(raw) {
   const statusObj = raw.status && typeof raw.status === "object" ? raw.status : null;
   return {
@@ -23288,6 +23351,7 @@ var YunxiaoApiClient = class {
     workitemId,
     subject,
     description,
+    formatType = "MARKDOWN",
     status,
     assignedTo,
     priority,
@@ -23302,7 +23366,7 @@ var YunxiaoApiClient = class {
     if (subject !== void 0) body.subject = String(subject).trim();
     if (description !== void 0) {
       body.description = String(description);
-      body.formatType = "MARKDOWN";
+      body.formatType = formatType === "RICHTEXT" ? "RICHTEXT" : "MARKDOWN";
     }
     if (status !== void 0 && String(status).trim()) body.status = String(status).trim();
     if (assignedTo !== void 0 && String(assignedTo).trim()) body.assignedTo = String(assignedTo).trim();
@@ -23341,6 +23405,7 @@ var YunxiaoApiClient = class {
       throw new Error(`\u65E5\u62A5\u65E5\u671F\u683C\u5F0F\u4E0D\u6B63\u786E\uFF1A${cleanDate}\uFF08\u5E94\u4E3A YYYY-MM-DD\uFF09`);
     }
     const cleanDesc = String(description || "").trim();
+    const richDesc = cleanDesc ? markdownToYunxiaoRichHtml(cleanDesc) : "";
     try {
       const existing = await this.listWorkitems({
         orgId,
@@ -23368,7 +23433,8 @@ var YunxiaoApiClient = class {
           const updated = await this.updateWorkitem({
             orgId,
             workitemId: dup.id,
-            description: cleanDesc,
+            description: richDesc,
+            formatType: "RICHTEXT",
             status: doneStatusId || void 0,
             category: "Task"
           });
@@ -23397,7 +23463,8 @@ var YunxiaoApiClient = class {
       workitemTypeId: meta.selectedTypeId,
       subject: cleanDate,
       assignedTo,
-      description: cleanDesc || void 0,
+      description: richDesc || void 0,
+      formatType: richDesc ? "RICHTEXT" : "MARKDOWN",
       customFieldValues,
       category: "Task"
     });
@@ -23656,6 +23723,7 @@ var YunxiaoApiClient = class {
     subject,
     assignedTo,
     description = "",
+    formatType = "MARKDOWN",
     parentId = "",
     sprint = "",
     customFieldValues = null,
@@ -23672,7 +23740,7 @@ var YunxiaoApiClient = class {
     };
     if (description && description.trim()) {
       body.description = description.trim();
-      body.formatType = "MARKDOWN";
+      body.formatType = formatType === "RICHTEXT" ? "RICHTEXT" : "MARKDOWN";
     }
     if (parentId && parentId.trim()) {
       body.parentId = parentId.trim();
