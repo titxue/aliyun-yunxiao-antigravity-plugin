@@ -886,12 +886,13 @@ export function createWorkbenchServer() {
     'yunxiao_app_create_daily_report',
     {
       title: '一键创建云效日报',
-      description: '内部工具：按本人规范（YYYY-MM-DD、8小时、默认优先级中）创建当天或指定日期日报任务并自动标记为已完成。',
+      description: '内部工具：按本人规范（YYYY-MM-DD、8小时、默认优先级中）创建或更新当天/指定日期日报任务并自动标记为已完成。',
       inputSchema: {
         orgId: z.string(),
         spaceId: z.string(),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         assignedTo: z.string().min(1),
+        description: z.string().optional(),
         hours: z.string().optional(),
         markDone: z.boolean().optional(),
       },
@@ -903,9 +904,152 @@ export function createWorkbenchServer() {
         const result = await client.createDailyReport(args);
         return appResult(
           { ok: true, ...result },
-          result.alreadyExisted
-            ? `Daily report for ${args.date} already exists`
-            : `Created daily report ${result.workitem?.serialNumber || args.date}`
+          result.updated
+            ? `Updated daily report ${result.workitem?.serialNumber || args.date}`
+            : result.alreadyExisted
+              ? `Daily report for ${args.date} already exists`
+              : `Created daily report ${result.workitem?.serialNumber || args.date}`
+        );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 22. App-only: Collect real work evidence for a date (Codeup MRs + Projex workitems + local Git commits)
+  server.registerTool(
+    'yunxiao_app_collect_daily_evidence',
+    {
+      title: '采集指定日期工作素材',
+      description: '内部工具：汇总指定日期本人的 Codeup MR、Projex 需求/任务与本机 Git 提交记录，供 AI 自动生成真实日报。',
+      inputSchema: {
+        orgId: z.string(),
+        spaceId: z.string().optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        userId: z.string().optional(),
+        userName: z.string().optional(),
+        userEmail: z.string().optional(),
+        workspacePaths: z.array(z.string()).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const evidence = await client.collectDailyEvidence({ ...args, pluginRoot });
+        return appResult({ ok: true, ...evidence }, `Collected evidence for ${args.date}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 23. Model-callable: Collect daily evidence directly from chat
+  server.registerTool(
+    'collect_yunxiao_daily_evidence',
+    {
+      title: '采集云效当日工作素材',
+      description:
+        '采集当前用户在指定日期（YYYY-MM-DD）的真实工作记录：Codeup 本人 MR、Projex 需求/任务更新及本机 Git 仓库提交记录，用于 AI 自动撰写工作日报。',
+      inputSchema: {
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('目标日期 YYYY-MM-DD'),
+        orgId: z.string().optional().describe('可选：云效组织 ID，留空自动使用默认组织'),
+        spaceId: z.string().optional().describe('可选：云效 Projex 项目 ID'),
+        workspacePaths: z.array(z.string()).optional().describe('可选：本地 Git 工作区路径列表'),
+      },
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const cfg = getSafeConfigStatus(pluginRoot);
+        const verified = await client.verifyConnection();
+        const orgId = args.orgId || cfg.defaultOrgId || verified.organizations?.[0]?.id || '';
+        if (!orgId) throw new Error('未找到可用的云效组织 ID。');
+        let spaceId = args.spaceId || '';
+        if (!spaceId) {
+          const projects = await client.listProjects({ orgId, perPage: 20 }).catch(() => []);
+          spaceId = projects[0]?.id || '';
+        }
+        const evidence = await client.collectDailyEvidence({
+          orgId,
+          spaceId,
+          date: args.date,
+          userId: verified.user?.id || '',
+          userName: verified.user?.name || verified.user?.username || '',
+          userEmail: verified.user?.email || '',
+          workspacePaths: args.workspacePaths || [],
+          pluginRoot,
+        });
+        return appResult(
+          { ok: true, orgId, spaceId, user: verified.user, ...evidence },
+          JSON.stringify({
+            date: evidence.date,
+            orgId,
+            spaceId,
+            user: verified.user?.name || verified.user?.username,
+            stats: evidence.stats,
+            mrs: evidence.mrs,
+            workitems: evidence.workitems,
+            gitCommits: evidence.gitCommits,
+          })
+        );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 24. Model-callable: Save AI-written daily report directly to Yunxiao Projex
+  server.registerTool(
+    'save_yunxiao_daily_report',
+    {
+      title: '写入云效工作日报',
+      description:
+        '将 AI 撰写的真实 Markdown 日报正文直接创建或更新到云效 Projex 当天日报任务（标题 YYYY-MM-DD、预计工时 8h、优先级中、自动标记已完成）。若当天日报已存在，自动更新其正文内容。',
+      inputSchema: {
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('日报日期 YYYY-MM-DD'),
+        description: z.string().min(1).describe('Markdown 格式的真实日报正文内容（如 ## 今日完成 / ## 进行中 / ## 明日计划）'),
+        orgId: z.string().optional().describe('可选：云效组织 ID，留空自动使用默认组织'),
+        spaceId: z.string().optional().describe('可选：云效 Projex 项目 ID，留空自动使用首个支持任务的项目'),
+        assignedTo: z.string().optional().describe('可选：负责人 ID，留空自动使用当前登录用户'),
+        hours: z.string().optional().describe('可选：预计工时，默认 8'),
+        markDone: z.boolean().optional().describe('可选：是否自动流转到已完成，默认 true'),
+      },
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const cfg = getSafeConfigStatus(pluginRoot);
+        let orgId = args.orgId || cfg.defaultOrgId || '';
+        let assignedTo = args.assignedTo || '';
+        if (!orgId || !assignedTo) {
+          const verified = await client.verifyConnection();
+          orgId = orgId || verified.organizations?.[0]?.id || '';
+          assignedTo = assignedTo || verified.user?.id || '';
+        }
+        if (!orgId) throw new Error('未找到可用的云效组织 ID。');
+        if (!assignedTo) throw new Error('未能识别当前云效用户 ID。');
+        let spaceId = args.spaceId || '';
+        if (!spaceId) {
+          const projects = await client.listProjects({ orgId, perPage: 20 });
+          spaceId = projects[0]?.id || '';
+        }
+        if (!spaceId) throw new Error('未找到可用的云效 Projex 项目空间。');
+
+        const result = await client.createDailyReport({
+          orgId,
+          spaceId,
+          date: args.date,
+          assignedTo,
+          description: args.description,
+          hours: args.hours || '8',
+          markDone: args.markDone !== false,
+        });
+        const wi = result.workitem || {};
+        const actionLabel = result.updated ? '已更新' : result.alreadyExisted ? '已存在' : '已创建';
+        return appResult(
+          { ok: true, ...result },
+          `${actionLabel}云效日报 ${wi.serialNumber || args.date}（${wi.statusName || '已完成'}）${wi.webUrl ? `\n链接：${wi.webUrl}` : ''}`
         );
       } catch (err) {
         return appError(err);

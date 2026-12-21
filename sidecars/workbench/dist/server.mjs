@@ -23329,6 +23329,7 @@ var YunxiaoApiClient = class {
     spaceId,
     date: date3,
     assignedTo,
+    description = "",
     hours = "8",
     markDone = true
   }) {
@@ -23339,6 +23340,7 @@ var YunxiaoApiClient = class {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
       throw new Error(`\u65E5\u62A5\u65E5\u671F\u683C\u5F0F\u4E0D\u6B63\u786E\uFF1A${cleanDate}\uFF08\u5E94\u4E3A YYYY-MM-DD\uFF09`);
     }
+    const cleanDesc = String(description || "").trim();
     try {
       const existing = await this.listWorkitems({
         orgId,
@@ -23353,7 +23355,26 @@ var YunxiaoApiClient = class {
         (t) => String(t.subject || "").trim() === cleanDate || String(t.planStartDate || "") === cleanDate
       );
       if (dup) {
-        return { workitem: dup, alreadyExisted: true };
+        if (cleanDesc) {
+          let doneStatusId = "";
+          if (markDone && dup.statusTone !== "done") {
+            try {
+              const meta2 = await this.getWorkitemCreateMeta({ orgId, spaceId, category: "Task" });
+              const doneStatus = (meta2.statuses || []).find((s) => s.name === "\u5DF2\u5B8C\u6210") || (meta2.statuses || []).find((s) => s.tone === "done");
+              doneStatusId = doneStatus?.id || "";
+            } catch {
+            }
+          }
+          const updated = await this.updateWorkitem({
+            orgId,
+            workitemId: dup.id,
+            description: cleanDesc,
+            status: doneStatusId || void 0,
+            category: "Task"
+          });
+          return { workitem: updated, alreadyExisted: true, updated: true };
+        }
+        return { workitem: dup, alreadyExisted: true, updated: false };
       }
     } catch {
     }
@@ -23376,6 +23397,7 @@ var YunxiaoApiClient = class {
       workitemTypeId: meta.selectedTypeId,
       subject: cleanDate,
       assignedTo,
+      description: cleanDesc || void 0,
       customFieldValues,
       category: "Task"
     });
@@ -23393,7 +23415,202 @@ var YunxiaoApiClient = class {
         }
       }
     }
-    return { workitem: created, alreadyExisted: false };
+    return { workitem: created, alreadyExisted: false, updated: false };
+  }
+  /**
+   * Collect real work evidence for a given YYYY-MM-DD date from Codeup MRs,
+   * Projex requirements/tasks, and local Git repositories for AI daily report generation.
+   */
+  async collectDailyEvidence({
+    orgId,
+    spaceId = "",
+    date: date3,
+    userId = "",
+    userName = "",
+    userEmail = "",
+    workspacePaths = [],
+    pluginRoot = ""
+  }) {
+    if (!orgId || !date3) {
+      throw new Error("\u91C7\u96C6\u65E5\u62A5\u7D20\u6750\u9700\u8981 orgId \u548C date\uFF08YYYY-MM-DD\uFF09\u3002");
+    }
+    const cleanDate = String(date3).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new Error(`\u65E5\u671F\u683C\u5F0F\u4E0D\u6B63\u786E\uFF1A${cleanDate}\uFF08\u5E94\u4E3A YYYY-MM-DD\uFF09`);
+    }
+    const toLocalDateStr = (val) => {
+      if (!val) return "";
+      const str = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+      const ms = Date.parse(str);
+      if (Number.isNaN(ms)) return "";
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
+    const isDailyTitle = (subj) => {
+      const s = String(subj || "").trim();
+      return /^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(s) || /日报/.test(s);
+    };
+    let resolvedUserId = userId;
+    let resolvedUserName = userName;
+    let resolvedUserEmail = userEmail;
+    if (!resolvedUserId) {
+      try {
+        const u = await this.getCurrentUser();
+        resolvedUserId = u?.id || "";
+        resolvedUserName = resolvedUserName || u?.name || u?.username || "";
+        resolvedUserEmail = resolvedUserEmail || u?.email || "";
+      } catch {
+      }
+    }
+    const mrPromise = resolvedUserId ? this.listChangeRequests({
+      orgId,
+      authorIds: resolvedUserId,
+      state: "",
+      perPage: 50
+    }).then(
+      (list) => (list || []).filter(
+        (mr) => toLocalDateStr(mr.createdAt) === cleanDate || toLocalDateStr(mr.updatedAt) === cleanDate
+      ).map((mr) => ({
+        localId: mr.localId,
+        repoName: mr.repoName,
+        title: mr.title,
+        state: mr.state,
+        sourceBranch: mr.sourceBranch,
+        targetBranch: mr.targetBranch,
+        updatedAt: mr.updatedAt,
+        webUrl: mr.webUrl
+      }))
+    ).catch(() => []) : Promise.resolve([]);
+    const wiPromise = spaceId && resolvedUserId ? Promise.all([
+      this.listWorkitems({
+        orgId,
+        spaceId,
+        category: "Req",
+        scope: "assigned",
+        userId: resolvedUserId,
+        perPage: 40
+      }).catch(() => []),
+      this.listWorkitems({
+        orgId,
+        spaceId,
+        category: "Task",
+        scope: "assigned",
+        userId: resolvedUserId,
+        perPage: 40
+      }).catch(() => [])
+    ]).then(
+      ([reqs, tasks]) => [...reqs || [], ...tasks || []].filter((w) => {
+        if (isDailyTitle(w.subject)) return false;
+        return toLocalDateStr(w.updatedAt) === cleanDate || toLocalDateStr(w.createdAt) === cleanDate || w.planStartDate === cleanDate || w.planEndDate === cleanDate;
+      }).map((w) => ({
+        id: w.id,
+        serialNumber: w.serialNumber,
+        category: w.category,
+        subject: w.subject,
+        statusName: w.statusName,
+        statusTone: w.statusTone,
+        updatedAt: w.updatedAt,
+        webUrl: w.webUrl
+      }))
+    ) : Promise.resolve([]);
+    const gitPromise = (async () => {
+      const cfg = getSafeConfigStatus(pluginRoot);
+      const candidates = /* @__PURE__ */ new Set();
+      const addIfGitRepo = (dirPath) => {
+        if (!dirPath) return;
+        try {
+          const resolved = path2.resolve(expandHomePath(dirPath));
+          if (fs2.existsSync(path2.join(resolved, ".git"))) {
+            candidates.add(resolved);
+          }
+        } catch {
+        }
+      };
+      for (const wp of workspacePaths || []) addIfGitRepo(wp);
+      const cloneRoot = path2.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
+      if (fs2.existsSync(cloneRoot)) {
+        try {
+          for (const ent of fs2.readdirSync(cloneRoot, { withFileTypes: true })) {
+            if (ent.isDirectory() && !ent.name.startsWith(".")) {
+              addIfGitRepo(path2.join(cloneRoot, ent.name));
+            }
+          }
+        } catch {
+        }
+      }
+      const repoDirs = [...candidates].slice(0, 25);
+      if (repoDirs.length === 0) return { commits: [], scannedRepos: 0 };
+      let gitGlobalName = "";
+      let gitGlobalEmail = "";
+      try {
+        const [nRes, eRes] = await Promise.all([
+          execFileAsync("git", ["config", "--get", "user.name"], { windowsHide: true, timeout: 3e3 }).catch(() => ({ stdout: "" })),
+          execFileAsync("git", ["config", "--get", "user.email"], { windowsHide: true, timeout: 3e3 }).catch(() => ({ stdout: "" }))
+        ]);
+        gitGlobalName = String(nRes.stdout || "").trim().toLowerCase();
+        gitGlobalEmail = String(eRes.stdout || "").trim().toLowerCase();
+      } catch {
+      }
+      const authorMatchers = new Set(
+        [gitGlobalName, gitGlobalEmail, resolvedUserName, resolvedUserEmail].map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)
+      );
+      const sinceArg = `${cleanDate} 00:00:00`;
+      const untilArg = `${cleanDate} 23:59:59`;
+      const perRepoResults = await Promise.all(
+        repoDirs.map(async (repoDir) => {
+          try {
+            const { stdout } = await execFileAsync(
+              "git",
+              [
+                "log",
+                "--all",
+                "--no-merges",
+                `--since=${sinceArg}`,
+                `--until=${untilArg}`,
+                "--format=%h%x1f%an%x1f%ae%x1f%s"
+              ],
+              { cwd: repoDir, windowsHide: true, timeout: 6e3, maxBuffer: 2 * 1024 * 1024 }
+            );
+            const repoName = path2.basename(repoDir);
+            const seenHash = /* @__PURE__ */ new Set();
+            const out = [];
+            for (const line of String(stdout || "").split(/\r?\n/)) {
+              if (!line.trim()) continue;
+              const [hash, an, ae, subject] = line.split("");
+              if (!hash || !subject || seenHash.has(hash)) continue;
+              seenHash.add(hash);
+              if (authorMatchers.size > 0) {
+                const anLow = String(an || "").trim().toLowerCase();
+                const aeLow = String(ae || "").trim().toLowerCase();
+                if (!authorMatchers.has(anLow) && !authorMatchers.has(aeLow)) continue;
+              }
+              out.push({ repo: repoName, hash, subject: subject.trim() });
+            }
+            return out;
+          } catch {
+            return [];
+          }
+        })
+      );
+      return {
+        commits: perRepoResults.flat().slice(0, 60),
+        scannedRepos: repoDirs.length
+      };
+    })();
+    const [mrs, workitems, gitData] = await Promise.all([mrPromise, wiPromise, gitPromise]);
+    return {
+      date: cleanDate,
+      mrs,
+      workitems,
+      gitCommits: gitData.commits,
+      stats: {
+        mrCount: mrs.length,
+        workitemCount: workitems.length,
+        commitCount: gitData.commits.length,
+        scannedRepos: gitData.scannedRepos
+      }
+    };
   }
   async createWorkitem({
     orgId,
@@ -24417,12 +24634,13 @@ function createWorkbenchServer() {
     "yunxiao_app_create_daily_report",
     {
       title: "\u4E00\u952E\u521B\u5EFA\u4E91\u6548\u65E5\u62A5",
-      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u6309\u672C\u4EBA\u89C4\u8303\uFF08YYYY-MM-DD\u30018\u5C0F\u65F6\u3001\u9ED8\u8BA4\u4F18\u5148\u7EA7\u4E2D\uFF09\u521B\u5EFA\u5F53\u5929\u6216\u6307\u5B9A\u65E5\u671F\u65E5\u62A5\u4EFB\u52A1\u5E76\u81EA\u52A8\u6807\u8BB0\u4E3A\u5DF2\u5B8C\u6210\u3002",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u6309\u672C\u4EBA\u89C4\u8303\uFF08YYYY-MM-DD\u30018\u5C0F\u65F6\u3001\u9ED8\u8BA4\u4F18\u5148\u7EA7\u4E2D\uFF09\u521B\u5EFA\u6216\u66F4\u65B0\u5F53\u5929/\u6307\u5B9A\u65E5\u671F\u65E5\u62A5\u4EFB\u52A1\u5E76\u81EA\u52A8\u6807\u8BB0\u4E3A\u5DF2\u5B8C\u6210\u3002",
       inputSchema: {
         orgId: external_exports.string(),
         spaceId: external_exports.string(),
         date: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         assignedTo: external_exports.string().min(1),
+        description: external_exports.string().optional(),
         hours: external_exports.string().optional(),
         markDone: external_exports.boolean().optional()
       },
@@ -24434,7 +24652,140 @@ function createWorkbenchServer() {
         const result = await client.createDailyReport(args);
         return appResult(
           { ok: true, ...result },
-          result.alreadyExisted ? `Daily report for ${args.date} already exists` : `Created daily report ${result.workitem?.serialNumber || args.date}`
+          result.updated ? `Updated daily report ${result.workitem?.serialNumber || args.date}` : result.alreadyExisted ? `Daily report for ${args.date} already exists` : `Created daily report ${result.workitem?.serialNumber || args.date}`
+        );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_collect_daily_evidence",
+    {
+      title: "\u91C7\u96C6\u6307\u5B9A\u65E5\u671F\u5DE5\u4F5C\u7D20\u6750",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u6C47\u603B\u6307\u5B9A\u65E5\u671F\u672C\u4EBA\u7684 Codeup MR\u3001Projex \u9700\u6C42/\u4EFB\u52A1\u4E0E\u672C\u673A Git \u63D0\u4EA4\u8BB0\u5F55\uFF0C\u4F9B AI \u81EA\u52A8\u751F\u6210\u771F\u5B9E\u65E5\u62A5\u3002",
+      inputSchema: {
+        orgId: external_exports.string(),
+        spaceId: external_exports.string().optional(),
+        date: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        userId: external_exports.string().optional(),
+        userName: external_exports.string().optional(),
+        userEmail: external_exports.string().optional(),
+        workspacePaths: external_exports.array(external_exports.string()).optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const evidence = await client.collectDailyEvidence({ ...args, pluginRoot });
+        return appResult({ ok: true, ...evidence }, `Collected evidence for ${args.date}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "collect_yunxiao_daily_evidence",
+    {
+      title: "\u91C7\u96C6\u4E91\u6548\u5F53\u65E5\u5DE5\u4F5C\u7D20\u6750",
+      description: "\u91C7\u96C6\u5F53\u524D\u7528\u6237\u5728\u6307\u5B9A\u65E5\u671F\uFF08YYYY-MM-DD\uFF09\u7684\u771F\u5B9E\u5DE5\u4F5C\u8BB0\u5F55\uFF1ACodeup \u672C\u4EBA MR\u3001Projex \u9700\u6C42/\u4EFB\u52A1\u66F4\u65B0\u53CA\u672C\u673A Git \u4ED3\u5E93\u63D0\u4EA4\u8BB0\u5F55\uFF0C\u7528\u4E8E AI \u81EA\u52A8\u64B0\u5199\u5DE5\u4F5C\u65E5\u62A5\u3002",
+      inputSchema: {
+        date: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("\u76EE\u6807\u65E5\u671F YYYY-MM-DD"),
+        orgId: external_exports.string().optional().describe("\u53EF\u9009\uFF1A\u4E91\u6548\u7EC4\u7EC7 ID\uFF0C\u7559\u7A7A\u81EA\u52A8\u4F7F\u7528\u9ED8\u8BA4\u7EC4\u7EC7"),
+        spaceId: external_exports.string().optional().describe("\u53EF\u9009\uFF1A\u4E91\u6548 Projex \u9879\u76EE ID"),
+        workspacePaths: external_exports.array(external_exports.string()).optional().describe("\u53EF\u9009\uFF1A\u672C\u5730 Git \u5DE5\u4F5C\u533A\u8DEF\u5F84\u5217\u8868")
+      }
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const cfg = getSafeConfigStatus(pluginRoot);
+        const verified = await client.verifyConnection();
+        const orgId = args.orgId || cfg.defaultOrgId || verified.organizations?.[0]?.id || "";
+        if (!orgId) throw new Error("\u672A\u627E\u5230\u53EF\u7528\u7684\u4E91\u6548\u7EC4\u7EC7 ID\u3002");
+        let spaceId = args.spaceId || "";
+        if (!spaceId) {
+          const projects = await client.listProjects({ orgId, perPage: 20 }).catch(() => []);
+          spaceId = projects[0]?.id || "";
+        }
+        const evidence = await client.collectDailyEvidence({
+          orgId,
+          spaceId,
+          date: args.date,
+          userId: verified.user?.id || "",
+          userName: verified.user?.name || verified.user?.username || "",
+          userEmail: verified.user?.email || "",
+          workspacePaths: args.workspacePaths || [],
+          pluginRoot
+        });
+        return appResult(
+          { ok: true, orgId, spaceId, user: verified.user, ...evidence },
+          JSON.stringify({
+            date: evidence.date,
+            orgId,
+            spaceId,
+            user: verified.user?.name || verified.user?.username,
+            stats: evidence.stats,
+            mrs: evidence.mrs,
+            workitems: evidence.workitems,
+            gitCommits: evidence.gitCommits
+          })
+        );
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "save_yunxiao_daily_report",
+    {
+      title: "\u5199\u5165\u4E91\u6548\u5DE5\u4F5C\u65E5\u62A5",
+      description: "\u5C06 AI \u64B0\u5199\u7684\u771F\u5B9E Markdown \u65E5\u62A5\u6B63\u6587\u76F4\u63A5\u521B\u5EFA\u6216\u66F4\u65B0\u5230\u4E91\u6548 Projex \u5F53\u5929\u65E5\u62A5\u4EFB\u52A1\uFF08\u6807\u9898 YYYY-MM-DD\u3001\u9884\u8BA1\u5DE5\u65F6 8h\u3001\u4F18\u5148\u7EA7\u4E2D\u3001\u81EA\u52A8\u6807\u8BB0\u5DF2\u5B8C\u6210\uFF09\u3002\u82E5\u5F53\u5929\u65E5\u62A5\u5DF2\u5B58\u5728\uFF0C\u81EA\u52A8\u66F4\u65B0\u5176\u6B63\u6587\u5185\u5BB9\u3002",
+      inputSchema: {
+        date: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("\u65E5\u62A5\u65E5\u671F YYYY-MM-DD"),
+        description: external_exports.string().min(1).describe("Markdown \u683C\u5F0F\u7684\u771F\u5B9E\u65E5\u62A5\u6B63\u6587\u5185\u5BB9\uFF08\u5982 ## \u4ECA\u65E5\u5B8C\u6210 / ## \u8FDB\u884C\u4E2D / ## \u660E\u65E5\u8BA1\u5212\uFF09"),
+        orgId: external_exports.string().optional().describe("\u53EF\u9009\uFF1A\u4E91\u6548\u7EC4\u7EC7 ID\uFF0C\u7559\u7A7A\u81EA\u52A8\u4F7F\u7528\u9ED8\u8BA4\u7EC4\u7EC7"),
+        spaceId: external_exports.string().optional().describe("\u53EF\u9009\uFF1A\u4E91\u6548 Projex \u9879\u76EE ID\uFF0C\u7559\u7A7A\u81EA\u52A8\u4F7F\u7528\u9996\u4E2A\u652F\u6301\u4EFB\u52A1\u7684\u9879\u76EE"),
+        assignedTo: external_exports.string().optional().describe("\u53EF\u9009\uFF1A\u8D1F\u8D23\u4EBA ID\uFF0C\u7559\u7A7A\u81EA\u52A8\u4F7F\u7528\u5F53\u524D\u767B\u5F55\u7528\u6237"),
+        hours: external_exports.string().optional().describe("\u53EF\u9009\uFF1A\u9884\u8BA1\u5DE5\u65F6\uFF0C\u9ED8\u8BA4 8"),
+        markDone: external_exports.boolean().optional().describe("\u53EF\u9009\uFF1A\u662F\u5426\u81EA\u52A8\u6D41\u8F6C\u5230\u5DF2\u5B8C\u6210\uFF0C\u9ED8\u8BA4 true")
+      }
+    },
+    async (args) => {
+      try {
+        const client = createClientFromConfig(pluginRoot);
+        const cfg = getSafeConfigStatus(pluginRoot);
+        let orgId = args.orgId || cfg.defaultOrgId || "";
+        let assignedTo = args.assignedTo || "";
+        if (!orgId || !assignedTo) {
+          const verified = await client.verifyConnection();
+          orgId = orgId || verified.organizations?.[0]?.id || "";
+          assignedTo = assignedTo || verified.user?.id || "";
+        }
+        if (!orgId) throw new Error("\u672A\u627E\u5230\u53EF\u7528\u7684\u4E91\u6548\u7EC4\u7EC7 ID\u3002");
+        if (!assignedTo) throw new Error("\u672A\u80FD\u8BC6\u522B\u5F53\u524D\u4E91\u6548\u7528\u6237 ID\u3002");
+        let spaceId = args.spaceId || "";
+        if (!spaceId) {
+          const projects = await client.listProjects({ orgId, perPage: 20 });
+          spaceId = projects[0]?.id || "";
+        }
+        if (!spaceId) throw new Error("\u672A\u627E\u5230\u53EF\u7528\u7684\u4E91\u6548 Projex \u9879\u76EE\u7A7A\u95F4\u3002");
+        const result = await client.createDailyReport({
+          orgId,
+          spaceId,
+          date: args.date,
+          assignedTo,
+          description: args.description,
+          hours: args.hours || "8",
+          markDone: args.markDone !== false
+        });
+        const wi = result.workitem || {};
+        const actionLabel = result.updated ? "\u5DF2\u66F4\u65B0" : result.alreadyExisted ? "\u5DF2\u5B58\u5728" : "\u5DF2\u521B\u5EFA";
+        return appResult(
+          { ok: true, ...result },
+          `${actionLabel}\u4E91\u6548\u65E5\u62A5 ${wi.serialNumber || args.date}\uFF08${wi.statusName || "\u5DF2\u5B8C\u6210"}\uFF09${wi.webUrl ? `
+\u94FE\u63A5\uFF1A${wi.webUrl}` : ""}`
         );
       } catch (err) {
         return appError(err);

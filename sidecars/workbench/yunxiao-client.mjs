@@ -1774,6 +1774,7 @@ export class YunxiaoApiClient {
     spaceId,
     date,
     assignedTo,
+    description = '',
     hours = '8',
     markDone = true,
   }) {
@@ -1784,6 +1785,7 @@ export class YunxiaoApiClient {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
       throw new Error(`日报日期格式不正确：${cleanDate}（应为 YYYY-MM-DD）`);
     }
+    const cleanDesc = String(description || '').trim();
 
     // Duplicate guard: check if this user already has a Task titled with this date
     try {
@@ -1800,7 +1802,29 @@ export class YunxiaoApiClient {
         (t) => String(t.subject || '').trim() === cleanDate || String(t.planStartDate || '') === cleanDate
       );
       if (dup) {
-        return { workitem: dup, alreadyExisted: true };
+        if (cleanDesc) {
+          let doneStatusId = '';
+          if (markDone && dup.statusTone !== 'done') {
+            try {
+              const meta = await this.getWorkitemCreateMeta({ orgId, spaceId, category: 'Task' });
+              const doneStatus =
+                (meta.statuses || []).find((s) => s.name === '已完成') ||
+                (meta.statuses || []).find((s) => s.tone === 'done');
+              doneStatusId = doneStatus?.id || '';
+            } catch {
+              // Ignore status lookup failure
+            }
+          }
+          const updated = await this.updateWorkitem({
+            orgId,
+            workitemId: dup.id,
+            description: cleanDesc,
+            status: doneStatusId || undefined,
+            category: 'Task',
+          });
+          return { workitem: updated, alreadyExisted: true, updated: true };
+        }
+        return { workitem: dup, alreadyExisted: true, updated: false };
       }
     } catch {
       // Non-fatal; proceed to create
@@ -1831,6 +1855,7 @@ export class YunxiaoApiClient {
       workitemTypeId: meta.selectedTypeId,
       subject: cleanDate,
       assignedTo,
+      description: cleanDesc || undefined,
       customFieldValues,
       category: 'Task',
     });
@@ -1853,7 +1878,243 @@ export class YunxiaoApiClient {
       }
     }
 
-    return { workitem: created, alreadyExisted: false };
+    return { workitem: created, alreadyExisted: false, updated: false };
+  }
+
+  /**
+   * Collect real work evidence for a given YYYY-MM-DD date from Codeup MRs,
+   * Projex requirements/tasks, and local Git repositories for AI daily report generation.
+   */
+  async collectDailyEvidence({
+    orgId,
+    spaceId = '',
+    date,
+    userId = '',
+    userName = '',
+    userEmail = '',
+    workspacePaths = [],
+    pluginRoot = '',
+  }) {
+    if (!orgId || !date) {
+      throw new Error('采集日报素材需要 orgId 和 date（YYYY-MM-DD）。');
+    }
+    const cleanDate = String(date).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new Error(`日期格式不正确：${cleanDate}（应为 YYYY-MM-DD）`);
+    }
+
+    const toLocalDateStr = (val) => {
+      if (!val) return '';
+      const str = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+      const ms = Date.parse(str);
+      if (Number.isNaN(ms)) return '';
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const isDailyTitle = (subj) => {
+      const s = String(subj || '').trim();
+      return /^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(s) || /日报/.test(s);
+    };
+
+    let resolvedUserId = userId;
+    let resolvedUserName = userName;
+    let resolvedUserEmail = userEmail;
+    if (!resolvedUserId) {
+      try {
+        const u = await this.getCurrentUser();
+        resolvedUserId = u?.id || '';
+        resolvedUserName = resolvedUserName || u?.name || u?.username || '';
+        resolvedUserEmail = resolvedUserEmail || u?.email || '';
+      } catch {
+        // Continue with available info
+      }
+    }
+
+    // 1. Codeup MRs authored by this user on cleanDate
+    const mrPromise = resolvedUserId
+      ? this.listChangeRequests({
+          orgId,
+          authorIds: resolvedUserId,
+          state: '',
+          perPage: 50,
+        })
+          .then((list) =>
+            (list || [])
+              .filter(
+                (mr) =>
+                  toLocalDateStr(mr.createdAt) === cleanDate || toLocalDateStr(mr.updatedAt) === cleanDate
+              )
+              .map((mr) => ({
+                localId: mr.localId,
+                repoName: mr.repoName,
+                title: mr.title,
+                state: mr.state,
+                sourceBranch: mr.sourceBranch,
+                targetBranch: mr.targetBranch,
+                updatedAt: mr.updatedAt,
+                webUrl: mr.webUrl,
+              }))
+          )
+          .catch(() => [])
+      : Promise.resolve([]);
+
+    // 2. Projex Reqs & Tasks assigned to this user touched on cleanDate (excluding daily reports)
+    const wiPromise =
+      spaceId && resolvedUserId
+        ? Promise.all([
+            this.listWorkitems({
+              orgId,
+              spaceId,
+              category: 'Req',
+              scope: 'assigned',
+              userId: resolvedUserId,
+              perPage: 40,
+            }).catch(() => []),
+            this.listWorkitems({
+              orgId,
+              spaceId,
+              category: 'Task',
+              scope: 'assigned',
+              userId: resolvedUserId,
+              perPage: 40,
+            }).catch(() => []),
+          ]).then(([reqs, tasks]) =>
+            [...(reqs || []), ...(tasks || [])]
+              .filter((w) => {
+                if (isDailyTitle(w.subject)) return false;
+                return (
+                  toLocalDateStr(w.updatedAt) === cleanDate ||
+                  toLocalDateStr(w.createdAt) === cleanDate ||
+                  w.planStartDate === cleanDate ||
+                  w.planEndDate === cleanDate
+                );
+              })
+              .map((w) => ({
+                id: w.id,
+                serialNumber: w.serialNumber,
+                category: w.category,
+                subject: w.subject,
+                statusName: w.statusName,
+                statusTone: w.statusTone,
+                updatedAt: w.updatedAt,
+                webUrl: w.webUrl,
+              }))
+          )
+        : Promise.resolve([]);
+
+    // 3. Local Git commits on cleanDate across active workspace folders + cloneDir
+    const gitPromise = (async () => {
+      const cfg = getSafeConfigStatus(pluginRoot);
+      const candidates = new Set();
+      const addIfGitRepo = (dirPath) => {
+        if (!dirPath) return;
+        try {
+          const resolved = path.resolve(expandHomePath(dirPath));
+          if (fs.existsSync(path.join(resolved, '.git'))) {
+            candidates.add(resolved);
+          }
+        } catch {
+          // Ignore invalid paths
+        }
+      };
+
+      for (const wp of workspacePaths || []) addIfGitRepo(wp);
+      const cloneRoot = path.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
+      if (fs.existsSync(cloneRoot)) {
+        try {
+          for (const ent of fs.readdirSync(cloneRoot, { withFileTypes: true })) {
+            if (ent.isDirectory() && !ent.name.startsWith('.')) {
+              addIfGitRepo(path.join(cloneRoot, ent.name));
+            }
+          }
+        } catch {
+          // Ignore unreadable cloneDir
+        }
+      }
+
+      const repoDirs = [...candidates].slice(0, 25);
+      if (repoDirs.length === 0) return { commits: [], scannedRepos: 0 };
+
+      let gitGlobalName = '';
+      let gitGlobalEmail = '';
+      try {
+        const [nRes, eRes] = await Promise.all([
+          execFileAsync('git', ['config', '--get', 'user.name'], { windowsHide: true, timeout: 3000 }).catch(() => ({ stdout: '' })),
+          execFileAsync('git', ['config', '--get', 'user.email'], { windowsHide: true, timeout: 3000 }).catch(() => ({ stdout: '' })),
+        ]);
+        gitGlobalName = String(nRes.stdout || '').trim().toLowerCase();
+        gitGlobalEmail = String(eRes.stdout || '').trim().toLowerCase();
+      } catch {
+        // Ignore
+      }
+
+      const authorMatchers = new Set(
+        [gitGlobalName, gitGlobalEmail, resolvedUserName, resolvedUserEmail]
+          .map((s) => String(s || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+
+      const sinceArg = `${cleanDate} 00:00:00`;
+      const untilArg = `${cleanDate} 23:59:59`;
+      const perRepoResults = await Promise.all(
+        repoDirs.map(async (repoDir) => {
+          try {
+            const { stdout } = await execFileAsync(
+              'git',
+              [
+                'log',
+                '--all',
+                '--no-merges',
+                `--since=${sinceArg}`,
+                `--until=${untilArg}`,
+                '--format=%h%x1f%an%x1f%ae%x1f%s',
+              ],
+              { cwd: repoDir, windowsHide: true, timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
+            );
+            const repoName = path.basename(repoDir);
+            const seenHash = new Set();
+            const out = [];
+            for (const line of String(stdout || '').split(/\r?\n/)) {
+              if (!line.trim()) continue;
+              const [hash, an, ae, subject] = line.split('\x1f');
+              if (!hash || !subject || seenHash.has(hash)) continue;
+              seenHash.add(hash);
+              if (authorMatchers.size > 0) {
+                const anLow = String(an || '').trim().toLowerCase();
+                const aeLow = String(ae || '').trim().toLowerCase();
+                if (!authorMatchers.has(anLow) && !authorMatchers.has(aeLow)) continue;
+              }
+              out.push({ repo: repoName, hash, subject: subject.trim() });
+            }
+            return out;
+          } catch {
+            return [];
+          }
+        })
+      );
+
+      return {
+        commits: perRepoResults.flat().slice(0, 60),
+        scannedRepos: repoDirs.length,
+      };
+    })();
+
+    const [mrs, workitems, gitData] = await Promise.all([mrPromise, wiPromise, gitPromise]);
+
+    return {
+      date: cleanDate,
+      mrs,
+      workitems,
+      gitCommits: gitData.commits,
+      stats: {
+        mrCount: mrs.length,
+        workitemCount: workitems.length,
+        commitCount: gitData.commits.length,
+        scannedRepos: gitData.scannedRepos,
+      },
+    };
   }
 
   async createWorkitem({

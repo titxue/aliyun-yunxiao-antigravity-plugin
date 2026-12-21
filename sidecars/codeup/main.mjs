@@ -337,6 +337,21 @@ app.api('/api/yunxiao_app_create_daily_report', async (data = {}) => {
   return { ok: true, ...result };
 });
 
+app.api('/api/yunxiao_app_collect_daily_evidence', async (data = {}) => {
+  const client = createClientFromConfig(pluginRoot);
+  const workspacePaths = Array.isArray(data.workspaceUris)
+    ? data.workspaceUris.map(normalizeWorkspaceUri).filter(Boolean)
+    : Array.isArray(data.workspacePaths)
+      ? data.workspacePaths
+      : [];
+  const evidence = await client.collectDailyEvidence({
+    ...data,
+    workspacePaths,
+    pluginRoot,
+  });
+  return { ok: true, ...evidence };
+});
+
 // Auto-restart backend when installed JS files are updated on disk (paired with restart_policy: "always")
 const watchedBackendFiles = [
   __filename,

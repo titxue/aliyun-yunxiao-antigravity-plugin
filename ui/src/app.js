@@ -37,6 +37,7 @@ import {
   renderDailyView,
   submitBatchMissingDailyReports,
   submitSingleDailyReport,
+  triggerAiDailyReport,
   updateDailyTabBadge,
 } from './views/daily.js';
 import {
@@ -503,6 +504,13 @@ function bindEvents() {
     state.dailyFillAllArmed = false;
     e.currentTarget.setAttribute('aria-pressed', String(state.dailyIncludeMakeup));
     renderDailyView();
+  });
+  $('btn-daily-ai-today')?.addEventListener('click', (e) => {
+    const todayIso = formatLocalDate(0);
+    const existingTask = state.dailyTasks.find(
+      (t) => String(t.subject || '').trim() === todayIso || String(t.planStartDate || '') === todayIso
+    ) || null;
+    void triggerAiDailyReport(todayIso, e.currentTarget, { existingTask });
   });
   $('btn-daily-write-today')?.addEventListener('click', (e) => {
     void submitSingleDailyReport(formatLocalDate(0), e.currentTarget);

@@ -2,10 +2,11 @@
  * Personal Daily Report dashboard, Chinese statutory holiday engine, full-sync & 1-click writers.
  */
 
-import { $, actions, state } from '../core/state.js';
-import { callTool } from '../core/bridge.js';
+import { $, actions, resolveMrRepoDisplay, state } from '../core/state.js';
+import { callTool, isSidecarRuntime, sendAgentMessage } from '../core/bridge.js';
 import {
   escapeHtml,
+  flashButtonLabel,
   formatLocalDate,
   formatRelativeTime,
   showErrorNotice,
@@ -261,7 +262,9 @@ export function renderDailyView() {
   const writtenEl = $('daily-written-list');
   const ignoredBar = $('daily-ignored-bar');
   const todayBtn = $('btn-daily-write-today');
+  const aiTodayBtn = $('btn-daily-ai-today');
   const fillAllBtn = $('btn-daily-fill-all');
+  const canMessage = Boolean(state.capabilities?.message);
   if (!missingEl || !writtenEl) return;
 
   if (!state.config?.configured || !state.selectedOrgId || !state.user?.id) {
@@ -270,6 +273,7 @@ export function renderDailyView() {
     ignoredBar.hidden = true;
     fillAllBtn.hidden = true;
     todayBtn.disabled = true;
+    if (aiTodayBtn) aiTodayBtn.hidden = true;
     renderPaginationBar('daily-missing-pagination', null, () => {});
     renderPaginationBar('daily-written-pagination', null, () => {});
     return;
@@ -279,6 +283,7 @@ export function renderDailyView() {
     missingEl.innerHTML = skeletonHtml(3);
     writtenEl.innerHTML = skeletonHtml(3);
     fillAllBtn.hidden = true;
+    if (aiTodayBtn) aiTodayBtn.disabled = true;
     renderPaginationBar('daily-missing-pagination', null, () => {});
     renderPaginationBar('daily-written-pagination', null, () => {});
     return;
@@ -308,15 +313,20 @@ export function renderDailyView() {
   $('daily-metric-done-label').textContent = `${stats.label}已写（共 ${stats.workdays.length} 工作日）`;
   $('daily-metric-done').textContent = String(stats.writtenInRange.length);
 
-  // Update primary Today button
+  // Update primary Today buttons
+  if (aiTodayBtn) {
+    aiTodayBtn.hidden = !canMessage;
+    aiTodayBtn.disabled = state.dailyBusy || !state.dailyProjectId;
+    aiTodayBtn.textContent = stats.todayTask ? 'AI 补写今日正文' : 'AI 写今日日报';
+  }
   if (stats.todayTask) {
     todayBtn.textContent = '今日已写 ✓';
     todayBtn.disabled = true;
     todayBtn.classList.remove('pt-btn-primary');
   } else {
-    todayBtn.textContent = '一键写今日日报';
+    todayBtn.textContent = canMessage ? '快速写今日' : '一键写今日日报';
     todayBtn.disabled = state.dailyBusy || !state.dailyProjectId;
-    todayBtn.classList.add('pt-btn-primary');
+    todayBtn.classList.toggle('pt-btn-primary', !canMessage);
   }
 
   // Missing pagination
@@ -381,13 +391,19 @@ export function renderDailyView() {
             </div>
             <div class="pt-row-actions">
               <button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-daily-ignore="${escapeHtml(iso)}" title="标记为请假/休假，暂不计入空缺">请假</button>
-              <button class="pt-btn pt-btn-sm ${isToday ? 'pt-btn-primary' : ''}" type="button" data-daily-write="${escapeHtml(iso)}" ${state.dailyBusy ? 'disabled' : ''}>${isToday ? '写今日' : '一键补写'}</button>
+              ${canMessage ? `<button class="pt-btn pt-btn-sm ${isToday ? 'pt-btn-primary' : 'pt-btn-subtle'}" type="button" data-daily-ai="${escapeHtml(iso)}" ${state.dailyBusy ? 'disabled' : ''} title="自动采集当天 Codeup MR、Git 提交与 Projex 需求任务，由 AI 总结并直接写入云效">AI 写日报</button>` : ''}
+              <button class="pt-btn pt-btn-sm ${!canMessage && isToday ? 'pt-btn-primary' : ''}" type="button" data-daily-write="${escapeHtml(iso)}" ${state.dailyBusy ? 'disabled' : ''}>${isToday ? '快速写' : '快速补写'}</button>
             </div>
           </div>
         `;
       })
       .join('');
 
+    missingEl.querySelectorAll('[data-daily-ai]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void triggerAiDailyReport(btn.dataset.dailyAi, btn);
+      });
+    });
     missingEl.querySelectorAll('[data-daily-write]').forEach((btn) => {
       btn.addEventListener('click', () => {
         void submitSingleDailyReport(btn.dataset.dailyWrite, btn);
@@ -476,14 +492,26 @@ export function renderDailyView() {
                 </div>
               </div>
             </div>
-            <svg class="pt-row-chevron" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M6 3.5 10.5 8 6 12.5"/>
-            </svg>
+            <div class="pt-row-actions">
+              ${canMessage ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-daily-ai-written="${idx}" title="采集当天真实工作记录，由 AI 生成/更新这份日报正文">AI 补写</button>` : ''}
+              <svg class="pt-row-chevron" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 3.5 10.5 8 6 12.5"/>
+              </svg>
+            </div>
           </div>
         `;
       })
       .join('');
 
+    writtenEl.querySelectorAll('[data-daily-ai-written]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const entry = writtenSlice[Number(btn.dataset.dailyAiWritten)];
+        if (entry?.date) {
+          void triggerAiDailyReport(entry.date, btn, { existingTask: entry.task });
+        }
+      });
+    });
     writtenEl.querySelectorAll('[data-daily-open]').forEach((row) => {
       row.addEventListener('click', () => {
         const entry = writtenSlice[Number(row.dataset.dailyOpen)];
@@ -586,6 +614,109 @@ export async function loadDailyTasks() {
   } finally {
     state.loading.daily = false;
     renderDailyView();
+  }
+}
+
+function formatDailyEvidenceForPrompt(evidence) {
+  const sections = [];
+  const mrs = evidence?.mrs || [];
+  if (mrs.length > 0) {
+    const lines = mrs.map((m) => {
+      const repoDisp = resolveMrRepoDisplay(m);
+      const st = m.state === 'merged' ? '已合并' : m.state === 'closed' ? '已关闭' : '开启中';
+      return `- [${st}] ${repoDisp.shortName || m.repoName} !${m.localId}「${m.title}」(${m.sourceBranch} -> ${m.targetBranch})`;
+    });
+    sections.push(`### Codeup 当日 MR（${mrs.length} 条）\n${lines.join('\n')}`);
+  }
+
+  const commits = evidence?.gitCommits || [];
+  if (commits.length > 0) {
+    const lines = commits.slice(0, 35).map((c) => `- [${c.repo}] \`${c.hash}\` ${c.subject}`);
+    sections.push(`### 本机 Git 仓库当日提交（${commits.length} 条）\n${lines.join('\n')}`);
+  }
+
+  const wis = evidence?.workitems || [];
+  if (wis.length > 0) {
+    const lines = wis.map(
+      (w) =>
+        `- [${w.category === 'Task' ? '任务' : '需求'} · ${w.statusName}] ${w.serialNumber ? `${w.serialNumber} ` : ''}${w.subject}`
+    );
+    sections.push(`### 云效 Projex 当日相关需求/任务（${wis.length} 条）\n${lines.join('\n')}`);
+  }
+
+  if (sections.length === 0) {
+    return '（未自动检索到该日期的 Codeup MR、本机 Git 提交或 Projex 变更记录，请结合当前对话上下文补充或如实说明。）';
+  }
+  return sections.join('\n\n');
+}
+
+export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existingTask = null } = {}) {
+  if (!state.selectedOrgId || !state.dailyProjectId || !state.user?.id || !isoDate) return;
+  if (!state.capabilities?.message) {
+    showErrorNotice('当前视图不支持向对话发送消息，请在右侧辅助栏打开工作台使用 AI 写日报。');
+    return;
+  }
+
+  const origText = triggerBtn?.textContent || '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '采集中...';
+  }
+
+  try {
+    const workspaceUris =
+      isSidecarRuntime && window.sidecar?.getWorkspaceUris
+        ? await window.sidecar.getWorkspaceUris().catch(() => [])
+        : [];
+    const evidence = await callTool('yunxiao_app_collect_daily_evidence', {
+      orgId: state.selectedOrgId,
+      spaceId: state.dailyProjectId,
+      date: isoDate,
+      userId: state.user.id,
+      userName: state.user.name || state.user.username || '',
+      userEmail: state.user.email || '',
+      workspaceUris,
+    });
+
+    const projectName =
+      state.projects.find((p) => p.id === state.dailyProjectId)?.name || state.dailyProjectId;
+    const evidenceBlock = formatDailyEvidenceForPrompt(evidence);
+    const modeNote = existingTask
+      ? `（该日期已有日报任务 ${existingTask.serialNumber || existingTask.id}，直接更新其 Markdown 正文内容即可）`
+      : '（新建当日日报任务并自动标记为已完成）';
+
+    const prompt = [
+      `请基于以下 ${isoDate}（${getWeekdayLabel(isoDate)}）的真实工作记录，帮我撰写一份简洁、专业、真实的中文工作日报，并直接写入阿里云效 Projex ${modeNote}：`,
+      '',
+      `- 组织 ID：${state.selectedOrgId}`,
+      `- 项目空间：${projectName}（spaceId: ${state.dailyProjectId}）`,
+      `- 日报日期：${isoDate}`,
+      `- 负责人：${state.user.name || state.user.username}（assignedTo: ${state.user.id}）`,
+      '',
+      '## 自动采集到的当日真实工作素材',
+      evidenceBlock,
+      '',
+      '## 撰写与写入要求',
+      '1. 请对以上素材去重归纳，不要编造未发生的事项，按以下结构化 Markdown 格式输出正文：',
+      '   - `## 今日完成`（列出已合并 MR、已提交修复/功能与已完成任务）',
+      '   - `## 进行中`（列出仍开启中的 MR 或未完成的需求/任务）',
+      '   - `## 明日计划`（结合进行中事项给出 1–3 条简明下一步计划）',
+      '2. 撰写完成后，请直接调用 `save_yunxiao_daily_report` MCP 工具（参数：`orgId`、`spaceId`、`date`、`assignedTo`、`description`、`hours: "8"`、`markDone: true`）将正文写入云效日报。',
+      '3. 写入成功后，在对话中展示完整的日报正文与云效任务链接供我核对。',
+    ].join('\n');
+
+    await sendAgentMessage(prompt);
+    if (triggerBtn) {
+      triggerBtn.textContent = origText;
+      triggerBtn.disabled = false;
+      flashButtonLabel(triggerBtn, '已交给 AI ✓', 2200);
+    }
+  } catch (err) {
+    if (triggerBtn) {
+      triggerBtn.textContent = origText;
+      triggerBtn.disabled = false;
+    }
+    showErrorNotice(`触发 AI 写日报失败：${err.message}`);
   }
 }
 
