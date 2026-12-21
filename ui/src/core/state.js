@@ -53,7 +53,7 @@ export const state = {
   wiPagination: null,
   workitems: [],
   activeWorkitem: null,
-  repoScopeFilter: 'all', // 'all' | 'mine'
+  repoScopeFilter: 'all', // 'all' | 'mine' | 'local'
   repoSearch: '',
   repoPage: 1,
   repoPerPage: 20,
@@ -62,6 +62,11 @@ export const state = {
   allRepoTotal: 0,
   myRelatedRepoIds: new Set(),
   myRelatedLoadedOrgId: '',
+  localClonedRepos: [],
+  localClonedByFullPath: new Map(),
+  localClonedByName: new Map(),
+  localReposLoadedOrgId: '',
+  localReposScanning: false,
   branchRepoId: '',
   branchSearch: '',
   branchPage: 1,

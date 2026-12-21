@@ -8,7 +8,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { detectCodeupRepo, loadPluginConfig, parseEnvFile } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
+import {
+  detectCodeupRepo,
+  loadPluginConfig,
+  parseCodeupRemoteUrl,
+  parseEnvFile,
+} from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -196,6 +201,7 @@ export async function cloneOrPullRepository({
   httpUrl = '',
   webUrl = '',
   targetDir = '',
+  existingRepoDir = '',
   protocol = '',
 } = {}) {
   const cfg = getSafeConfigStatus(pluginRoot);
@@ -210,14 +216,20 @@ export async function cloneOrPullRepository({
     throw new Error('未能获取到有效的仓库克隆地址（SSH/HTTPS）。');
   }
 
-  const baseDir = path.resolve(expandHomePath(targetDir || cfg.cloneDir || getDefaultCloneDir()));
-  const folderName = sanitizeRepoFolderName(repoName, cloneUrl);
-  const repoDir = path.resolve(baseDir, folderName);
-  if (!repoDir.startsWith(`${baseDir}${path.sep}`)) {
-    throw new Error('目标目录路径越界，已拒绝操作。');
+  let baseDir = path.resolve(expandHomePath(targetDir || cfg.cloneDir || getDefaultCloneDir()));
+  let repoDir = '';
+  const resolvedExisting = existingRepoDir ? path.resolve(expandHomePath(existingRepoDir)) : '';
+  if (resolvedExisting && fs.existsSync(path.join(resolvedExisting, '.git'))) {
+    repoDir = resolvedExisting;
+    baseDir = path.dirname(resolvedExisting);
+  } else {
+    const folderName = sanitizeRepoFolderName(repoName, cloneUrl);
+    repoDir = path.resolve(baseDir, folderName);
+    if (!repoDir.startsWith(`${baseDir}${path.sep}`)) {
+      throw new Error('目标目录路径越界，已拒绝操作。');
+    }
+    fs.mkdirSync(baseDir, { recursive: true });
   }
-
-  fs.mkdirSync(baseDir, { recursive: true });
   const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
   const runGit = async (args, cwd = baseDir) => {
     try {
@@ -287,6 +299,7 @@ export async function cloneOrPullRepository({
   }
 
   await runGit(['clone', '--', cloneUrl, repoDir], baseDir);
+  localCodeupScanCache.clear();
   const { stdout: brOut } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoDir).catch(() => ({ stdout: '' }));
   return {
     action: 'cloned',
@@ -295,6 +308,287 @@ export async function cloneOrPullRepository({
     cloneUrl,
     message: `已克隆到 ${repoDir}`,
   };
+}
+
+const localCodeupScanCache = new Map();
+const LOCAL_SCAN_TTL_MS = 60_000;
+
+const SCAN_SKIP_DIRS = new Set([
+  'node_modules',
+  'vendor',
+  'dist',
+  'build',
+  'target',
+  'out',
+  'bin',
+  'obj',
+  'venv',
+  '.venv',
+  '__pycache__',
+  'bower_components',
+  'pods',
+  'deriveddata',
+  'carthage',
+  'windows',
+  'program files',
+  'program files (x86)',
+  'programdata',
+  '$recycle.bin',
+  'system volume information',
+  'appdata',
+  'application data',
+  'perflogs',
+  'recovery',
+  'msocache',
+  'intel',
+  'amd',
+  'nvidia',
+  'onedrivetemp',
+  'steamlibrary',
+  'games',
+  'library',
+  'movies',
+  'music',
+  'pictures',
+  'videos',
+  'public',
+  'saved games',
+  'contacts',
+  'favorites',
+  'links',
+  'searches',
+  '3d objects',
+  'scoop',
+  'chocolatey',
+]);
+
+function readGitConfigCodeupInfo(repoDir) {
+  try {
+    const dotGitPath = path.join(repoDir, '.git');
+    const stat = fs.statSync(dotGitPath);
+    let gitDir = dotGitPath;
+    if (stat.isFile()) {
+      const ptr = fs.readFileSync(dotGitPath, 'utf8').trim();
+      const m = ptr.match(/^gitdir:\s*(.+)$/i);
+      if (!m) return null;
+      gitDir = path.resolve(repoDir, m[1].trim());
+    } else if (!stat.isDirectory()) {
+      return null;
+    }
+
+    let configPath = path.join(gitDir, 'config');
+    if (!fs.existsSync(configPath)) {
+      const commonDirFile = path.join(gitDir, 'commondir');
+      if (fs.existsSync(commonDirFile)) {
+        const rel = fs.readFileSync(commonDirFile, 'utf8').trim();
+        configPath = path.join(path.resolve(gitDir, rel), 'config');
+      }
+    }
+    if (!fs.existsSync(configPath)) return null;
+
+    const content = fs.readFileSync(configPath, 'utf8');
+    let currentRemote = '';
+    const originUrls = [];
+    const otherUrls = [];
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+      const secMatch = line.match(/^\[remote\s+"([^"]+)"\]$/i);
+      if (secMatch) {
+        currentRemote = secMatch[1];
+        continue;
+      }
+      if (line.startsWith('[')) {
+        currentRemote = '';
+        continue;
+      }
+      if (currentRemote) {
+        const urlMatch = line.match(/^url\s*=\s*(.+)$/i);
+        if (urlMatch) {
+          const u = urlMatch[1].trim();
+          if (currentRemote === 'origin') originUrls.push(u);
+          else otherUrls.push(u);
+        }
+      }
+    }
+
+    let parsed = null;
+    let matchedUrl = '';
+    for (const u of [...originUrls, ...otherUrls]) {
+      const p = parseCodeupRemoteUrl(u);
+      if (p?.isCodeup) {
+        parsed = p;
+        matchedUrl = u;
+        break;
+      }
+    }
+    if (!parsed) return null;
+
+    let branch = '';
+    try {
+      const headPath = path.join(gitDir, 'HEAD');
+      if (fs.existsSync(headPath)) {
+        const head = fs.readFileSync(headPath, 'utf8').trim();
+        const refMatch = head.match(/^ref:\s*refs\/heads\/(.+)$/);
+        branch = refMatch ? refMatch[1].trim() : head.slice(0, 8);
+      }
+    } catch {
+      // Optional branch info
+    }
+
+    return {
+      path: repoDir,
+      orgId: parsed.organizationId || '',
+      repoFullPath: parsed.repoFullPath || '',
+      repoName: parsed.repoName || path.basename(repoDir),
+      branch,
+      remoteUrl: matchedUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fast local filesystem scan across active workspaces, cloneDir, user home,
+ * and local drives to detect already-cloned Yunxiao Codeup repositories.
+ */
+export function scanLocalCodeupRepos({
+  orgId = '',
+  pluginRoot = '',
+  workspacePaths = [],
+  forceRefresh = false,
+} = {}) {
+  const cfg = getSafeConfigStatus(pluginRoot);
+  const cloneDir = path.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
+  const normWorkspaces = (Array.isArray(workspacePaths) ? workspacePaths : [])
+    .map((p) => {
+      try {
+        return path.resolve(expandHomePath(p));
+      } catch {
+        return '';
+      }
+    })
+    .filter(Boolean);
+
+  const cacheKey = `${orgId || '*'}::${cloneDir}::${normWorkspaces.join('|')}`;
+  const cached = localCodeupScanCache.get(cacheKey);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < LOCAL_SCAN_TTL_MS) {
+    return cached.data;
+  }
+
+  const startedAt = Date.now();
+  const TIME_BUDGET_MS = 3000;
+  const MAX_DIRS_VISITED = 10000;
+  const isWin = process.platform === 'win32';
+  const normKey = (p) => (isWin ? path.resolve(p).toLowerCase() : path.resolve(p));
+
+  const visited = new Set();
+  const foundByPath = new Map();
+  const queue = [];
+
+  const enqueueRoot = (dirPath, maxDepth) => {
+    if (!dirPath) return;
+    try {
+      const resolved = path.resolve(dirPath);
+      const key = normKey(resolved);
+      if (visited.has(key)) return;
+      if (!fs.existsSync(resolved)) return;
+      const st = fs.statSync(resolved);
+      if (!st.isDirectory()) return;
+      visited.add(key);
+      queue.push({ dir: resolved, depth: 0, maxDepth });
+    } catch {
+      // Ignore unreadable roots
+    }
+  };
+
+  // Priority 1: Active workspaces + their parent dirs
+  for (const wp of normWorkspaces) {
+    enqueueRoot(wp, 1);
+    const parent = path.dirname(wp);
+    if (parent && parent !== wp) enqueueRoot(parent, 1);
+  }
+  // Priority 2: Configured cloneDir
+  enqueueRoot(cloneDir, 3);
+
+  // Priority 3: User home directory (depth 3)
+  const homeDir = os.homedir();
+  enqueueRoot(homeDir, 3);
+
+  // Priority 4: All local fixed drives on Windows (D:\, E:\, F:\... depth 4; C:\ depth 3 skipping Users/Windows)
+  if (isWin) {
+    for (let code = 67; code <= 90; code += 1) {
+      const driveRoot = `${String.fromCharCode(code)}:\\`;
+      enqueueRoot(driveRoot, code === 67 ? 3 : 4);
+    }
+  } else {
+    for (const root of ['/Volumes', '/mnt', '/opt', '/srv']) {
+      enqueueRoot(root, 2);
+    }
+  }
+
+  let scannedDirs = 0;
+  let truncated = false;
+  let headIdx = 0;
+
+  while (headIdx < queue.length) {
+    if (scannedDirs >= MAX_DIRS_VISITED || Date.now() - startedAt > TIME_BUDGET_MS) {
+      truncated = true;
+      break;
+    }
+    const { dir, depth, maxDepth } = queue[headIdx++];
+    scannedDirs += 1;
+
+    // Fast check if this directory itself is a Git repo
+    const dotGit = path.join(dir, '.git');
+    if (fs.existsSync(dotGit)) {
+      const info = readGitConfigCodeupInfo(dir);
+      if (info && (!orgId || !info.orgId || info.orgId === orgId)) {
+        const key = normKey(info.path);
+        if (!foundByPath.has(key)) {
+          foundByPath.set(key, info);
+        }
+      }
+      // Stop descending inside a Git repository
+      continue;
+    }
+
+    if (depth >= maxDepth) continue;
+
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    const isCDriveRoot = isWin && /^[cC]:\\?$/.test(dir);
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const name = ent.name;
+      if (!name) continue;
+      const low = name.toLowerCase();
+      if (name.startsWith('.')) continue; // .gemini/antigravity/scratch is already explicitly enqueued
+      if (SCAN_SKIP_DIRS.has(low)) continue;
+      if (isCDriveRoot && low === 'users') continue; // homedir already enqueued at higher priority
+
+      const childPath = path.join(dir, name);
+      const childKey = normKey(childPath);
+      if (visited.has(childKey)) continue;
+      visited.add(childKey);
+      queue.push({ dir: childPath, depth: depth + 1, maxDepth });
+    }
+  }
+
+  const data = {
+    repos: [...foundByPath.values()],
+    scannedDirs,
+    elapsedMs: Date.now() - startedAt,
+    truncated,
+  };
+  localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data });
+  return data;
 }
 
 export function openLocalDirectory(dirPath) {

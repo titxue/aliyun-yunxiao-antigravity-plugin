@@ -25,6 +25,7 @@ import {
   isPlaceholderToken,
   openLocalDirectory,
   saveEnvConfig,
+  scanLocalCodeupRepos,
 } from './yunxiao-client.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -342,6 +343,7 @@ export function createWorkbenchServer() {
         httpUrl: z.string().optional(),
         webUrl: z.string().optional(),
         targetDir: z.string().optional(),
+        existingRepoDir: z.string().optional(),
         protocol: z.enum(['ssh', 'https']).optional(),
       },
       _meta: APP_ONLY_META,
@@ -371,6 +373,44 @@ export function createWorkbenchServer() {
       try {
         const openedPath = openLocalDirectory(args.dirPath);
         return appResult({ ok: true, openedPath }, `已打开 ${openedPath}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 4e. App-only: Scan local folders & drives for already-cloned Codeup repositories
+  server.registerTool(
+    'yunxiao_app_scan_local_repos',
+    {
+      title: '扫描本机已拉取的 Codeup 仓库',
+      description: '内部工具：快速扫描本机工作区、拉取目录、用户目录及本地盘符，识别已克隆的云效 Codeup 仓库。',
+      inputSchema: {
+        orgId: z.string().optional(),
+        workspaceUris: z.array(z.string()).optional(),
+        forceRefresh: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const workspacePaths = Array.isArray(args.workspaceUris)
+          ? args.workspaceUris.map((u) => {
+              if (typeof u !== 'string') return '';
+              if (u.startsWith('file:///')) {
+                const decoded = decodeURIComponent(u.slice('file:///'.length));
+                return /^[A-Za-z]:/.test(decoded) ? decoded.replace(/\//g, '\\') : `/${decoded}`;
+              }
+              return u;
+            }).filter(Boolean)
+          : [];
+        const result = scanLocalCodeupRepos({
+          orgId: args.orgId || '',
+          pluginRoot,
+          workspacePaths,
+          forceRefresh: Boolean(args.forceRefresh),
+        });
+        return appResult({ ok: true, ...result }, `扫描完成，发现 ${result.repos.length} 个本地 Codeup 仓库`);
       } catch (err) {
         return appError(err);
       }

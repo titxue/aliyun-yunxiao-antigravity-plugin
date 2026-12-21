@@ -21981,6 +21981,7 @@ async function cloneOrPullRepository({
   httpUrl = "",
   webUrl = "",
   targetDir = "",
+  existingRepoDir = "",
   protocol = ""
 } = {}) {
   const cfg = getSafeConfigStatus(pluginRoot);
@@ -21990,13 +21991,20 @@ async function cloneOrPullRepository({
   if (!cloneUrl || cloneUrl.startsWith("-") || !/^(git@|ssh:\/\/|https?:\/\/)/i.test(cloneUrl)) {
     throw new Error("\u672A\u80FD\u83B7\u53D6\u5230\u6709\u6548\u7684\u4ED3\u5E93\u514B\u9686\u5730\u5740\uFF08SSH/HTTPS\uFF09\u3002");
   }
-  const baseDir = path2.resolve(expandHomePath(targetDir || cfg.cloneDir || getDefaultCloneDir()));
-  const folderName = sanitizeRepoFolderName(repoName, cloneUrl);
-  const repoDir = path2.resolve(baseDir, folderName);
-  if (!repoDir.startsWith(`${baseDir}${path2.sep}`)) {
-    throw new Error("\u76EE\u6807\u76EE\u5F55\u8DEF\u5F84\u8D8A\u754C\uFF0C\u5DF2\u62D2\u7EDD\u64CD\u4F5C\u3002");
+  let baseDir = path2.resolve(expandHomePath(targetDir || cfg.cloneDir || getDefaultCloneDir()));
+  let repoDir = "";
+  const resolvedExisting = existingRepoDir ? path2.resolve(expandHomePath(existingRepoDir)) : "";
+  if (resolvedExisting && fs2.existsSync(path2.join(resolvedExisting, ".git"))) {
+    repoDir = resolvedExisting;
+    baseDir = path2.dirname(resolvedExisting);
+  } else {
+    const folderName = sanitizeRepoFolderName(repoName, cloneUrl);
+    repoDir = path2.resolve(baseDir, folderName);
+    if (!repoDir.startsWith(`${baseDir}${path2.sep}`)) {
+      throw new Error("\u76EE\u6807\u76EE\u5F55\u8DEF\u5F84\u8D8A\u754C\uFF0C\u5DF2\u62D2\u7EDD\u64CD\u4F5C\u3002");
+    }
+    fs2.mkdirSync(baseDir, { recursive: true });
   }
-  fs2.mkdirSync(baseDir, { recursive: true });
   const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   const runGit2 = async (args, cwd = baseDir) => {
     try {
@@ -22063,6 +22071,7 @@ async function cloneOrPullRepository({
     }
   }
   await runGit2(["clone", "--", cloneUrl, repoDir], baseDir);
+  localCodeupScanCache.clear();
   const { stdout: brOut } = await runGit2(["rev-parse", "--abbrev-ref", "HEAD"], repoDir).catch(() => ({ stdout: "" }));
   return {
     action: "cloned",
@@ -22071,6 +22080,249 @@ async function cloneOrPullRepository({
     cloneUrl,
     message: `\u5DF2\u514B\u9686\u5230 ${repoDir}`
   };
+}
+var localCodeupScanCache = /* @__PURE__ */ new Map();
+var LOCAL_SCAN_TTL_MS = 6e4;
+var SCAN_SKIP_DIRS = /* @__PURE__ */ new Set([
+  "node_modules",
+  "vendor",
+  "dist",
+  "build",
+  "target",
+  "out",
+  "bin",
+  "obj",
+  "venv",
+  ".venv",
+  "__pycache__",
+  "bower_components",
+  "pods",
+  "deriveddata",
+  "carthage",
+  "windows",
+  "program files",
+  "program files (x86)",
+  "programdata",
+  "$recycle.bin",
+  "system volume information",
+  "appdata",
+  "application data",
+  "perflogs",
+  "recovery",
+  "msocache",
+  "intel",
+  "amd",
+  "nvidia",
+  "onedrivetemp",
+  "steamlibrary",
+  "games",
+  "library",
+  "movies",
+  "music",
+  "pictures",
+  "videos",
+  "public",
+  "saved games",
+  "contacts",
+  "favorites",
+  "links",
+  "searches",
+  "3d objects",
+  "scoop",
+  "chocolatey"
+]);
+function readGitConfigCodeupInfo(repoDir) {
+  try {
+    const dotGitPath = path2.join(repoDir, ".git");
+    const stat = fs2.statSync(dotGitPath);
+    let gitDir = dotGitPath;
+    if (stat.isFile()) {
+      const ptr = fs2.readFileSync(dotGitPath, "utf8").trim();
+      const m = ptr.match(/^gitdir:\s*(.+)$/i);
+      if (!m) return null;
+      gitDir = path2.resolve(repoDir, m[1].trim());
+    } else if (!stat.isDirectory()) {
+      return null;
+    }
+    let configPath = path2.join(gitDir, "config");
+    if (!fs2.existsSync(configPath)) {
+      const commonDirFile = path2.join(gitDir, "commondir");
+      if (fs2.existsSync(commonDirFile)) {
+        const rel = fs2.readFileSync(commonDirFile, "utf8").trim();
+        configPath = path2.join(path2.resolve(gitDir, rel), "config");
+      }
+    }
+    if (!fs2.existsSync(configPath)) return null;
+    const content = fs2.readFileSync(configPath, "utf8");
+    let currentRemote = "";
+    const originUrls = [];
+    const otherUrls = [];
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+      const secMatch = line.match(/^\[remote\s+"([^"]+)"\]$/i);
+      if (secMatch) {
+        currentRemote = secMatch[1];
+        continue;
+      }
+      if (line.startsWith("[")) {
+        currentRemote = "";
+        continue;
+      }
+      if (currentRemote) {
+        const urlMatch = line.match(/^url\s*=\s*(.+)$/i);
+        if (urlMatch) {
+          const u = urlMatch[1].trim();
+          if (currentRemote === "origin") originUrls.push(u);
+          else otherUrls.push(u);
+        }
+      }
+    }
+    let parsed = null;
+    let matchedUrl = "";
+    for (const u of [...originUrls, ...otherUrls]) {
+      const p = parseCodeupRemoteUrl(u);
+      if (p?.isCodeup) {
+        parsed = p;
+        matchedUrl = u;
+        break;
+      }
+    }
+    if (!parsed) return null;
+    let branch = "";
+    try {
+      const headPath = path2.join(gitDir, "HEAD");
+      if (fs2.existsSync(headPath)) {
+        const head = fs2.readFileSync(headPath, "utf8").trim();
+        const refMatch = head.match(/^ref:\s*refs\/heads\/(.+)$/);
+        branch = refMatch ? refMatch[1].trim() : head.slice(0, 8);
+      }
+    } catch {
+    }
+    return {
+      path: repoDir,
+      orgId: parsed.organizationId || "",
+      repoFullPath: parsed.repoFullPath || "",
+      repoName: parsed.repoName || path2.basename(repoDir),
+      branch,
+      remoteUrl: matchedUrl
+    };
+  } catch {
+    return null;
+  }
+}
+function scanLocalCodeupRepos({
+  orgId = "",
+  pluginRoot = "",
+  workspacePaths = [],
+  forceRefresh = false
+} = {}) {
+  const cfg = getSafeConfigStatus(pluginRoot);
+  const cloneDir = path2.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
+  const normWorkspaces = (Array.isArray(workspacePaths) ? workspacePaths : []).map((p) => {
+    try {
+      return path2.resolve(expandHomePath(p));
+    } catch {
+      return "";
+    }
+  }).filter(Boolean);
+  const cacheKey = `${orgId || "*"}::${cloneDir}::${normWorkspaces.join("|")}`;
+  const cached2 = localCodeupScanCache.get(cacheKey);
+  if (!forceRefresh && cached2 && Date.now() - cached2.fetchedAt < LOCAL_SCAN_TTL_MS) {
+    return cached2.data;
+  }
+  const startedAt = Date.now();
+  const TIME_BUDGET_MS = 3e3;
+  const MAX_DIRS_VISITED = 1e4;
+  const isWin = process.platform === "win32";
+  const normKey = (p) => isWin ? path2.resolve(p).toLowerCase() : path2.resolve(p);
+  const visited = /* @__PURE__ */ new Set();
+  const foundByPath = /* @__PURE__ */ new Map();
+  const queue = [];
+  const enqueueRoot = (dirPath, maxDepth) => {
+    if (!dirPath) return;
+    try {
+      const resolved = path2.resolve(dirPath);
+      const key = normKey(resolved);
+      if (visited.has(key)) return;
+      if (!fs2.existsSync(resolved)) return;
+      const st = fs2.statSync(resolved);
+      if (!st.isDirectory()) return;
+      visited.add(key);
+      queue.push({ dir: resolved, depth: 0, maxDepth });
+    } catch {
+    }
+  };
+  for (const wp of normWorkspaces) {
+    enqueueRoot(wp, 1);
+    const parent = path2.dirname(wp);
+    if (parent && parent !== wp) enqueueRoot(parent, 1);
+  }
+  enqueueRoot(cloneDir, 3);
+  const homeDir = os2.homedir();
+  enqueueRoot(homeDir, 3);
+  if (isWin) {
+    for (let code = 67; code <= 90; code += 1) {
+      const driveRoot = `${String.fromCharCode(code)}:\\`;
+      enqueueRoot(driveRoot, code === 67 ? 3 : 4);
+    }
+  } else {
+    for (const root of ["/Volumes", "/mnt", "/opt", "/srv"]) {
+      enqueueRoot(root, 2);
+    }
+  }
+  let scannedDirs = 0;
+  let truncated = false;
+  let headIdx = 0;
+  while (headIdx < queue.length) {
+    if (scannedDirs >= MAX_DIRS_VISITED || Date.now() - startedAt > TIME_BUDGET_MS) {
+      truncated = true;
+      break;
+    }
+    const { dir, depth, maxDepth } = queue[headIdx++];
+    scannedDirs += 1;
+    const dotGit = path2.join(dir, ".git");
+    if (fs2.existsSync(dotGit)) {
+      const info = readGitConfigCodeupInfo(dir);
+      if (info && (!orgId || !info.orgId || info.orgId === orgId)) {
+        const key = normKey(info.path);
+        if (!foundByPath.has(key)) {
+          foundByPath.set(key, info);
+        }
+      }
+      continue;
+    }
+    if (depth >= maxDepth) continue;
+    let entries;
+    try {
+      entries = fs2.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const isCDriveRoot = isWin && /^[cC]:\\?$/.test(dir);
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const name = ent.name;
+      if (!name) continue;
+      const low = name.toLowerCase();
+      if (name.startsWith(".")) continue;
+      if (SCAN_SKIP_DIRS.has(low)) continue;
+      if (isCDriveRoot && low === "users") continue;
+      const childPath = path2.join(dir, name);
+      const childKey = normKey(childPath);
+      if (visited.has(childKey)) continue;
+      visited.add(childKey);
+      queue.push({ dir: childPath, depth: depth + 1, maxDepth });
+    }
+  }
+  const data = {
+    repos: [...foundByPath.values()],
+    scannedDirs,
+    elapsedMs: Date.now() - startedAt,
+    truncated
+  };
+  localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data });
+  return data;
 }
 function openLocalDirectory(dirPath) {
   const resolved = path2.resolve(expandHomePath(dirPath));
@@ -24231,6 +24483,7 @@ function createWorkbenchServer() {
         httpUrl: external_exports.string().optional(),
         webUrl: external_exports.string().optional(),
         targetDir: external_exports.string().optional(),
+        existingRepoDir: external_exports.string().optional(),
         protocol: external_exports.enum(["ssh", "https"]).optional()
       },
       _meta: APP_ONLY_META
@@ -24258,6 +24511,40 @@ function createWorkbenchServer() {
       try {
         const openedPath = openLocalDirectory(args.dirPath);
         return appResult({ ok: true, openedPath }, `\u5DF2\u6253\u5F00 ${openedPath}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_scan_local_repos",
+    {
+      title: "\u626B\u63CF\u672C\u673A\u5DF2\u62C9\u53D6\u7684 Codeup \u4ED3\u5E93",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5FEB\u901F\u626B\u63CF\u672C\u673A\u5DE5\u4F5C\u533A\u3001\u62C9\u53D6\u76EE\u5F55\u3001\u7528\u6237\u76EE\u5F55\u53CA\u672C\u5730\u76D8\u7B26\uFF0C\u8BC6\u522B\u5DF2\u514B\u9686\u7684\u4E91\u6548 Codeup \u4ED3\u5E93\u3002",
+      inputSchema: {
+        orgId: external_exports.string().optional(),
+        workspaceUris: external_exports.array(external_exports.string()).optional(),
+        forceRefresh: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const workspacePaths = Array.isArray(args.workspaceUris) ? args.workspaceUris.map((u) => {
+          if (typeof u !== "string") return "";
+          if (u.startsWith("file:///")) {
+            const decoded = decodeURIComponent(u.slice("file:///".length));
+            return /^[A-Za-z]:/.test(decoded) ? decoded.replace(/\//g, "\\") : `/${decoded}`;
+          }
+          return u;
+        }).filter(Boolean) : [];
+        const result = scanLocalCodeupRepos({
+          orgId: args.orgId || "",
+          pluginRoot,
+          workspacePaths,
+          forceRefresh: Boolean(args.forceRefresh)
+        });
+        return appResult({ ok: true, ...result }, `\u626B\u63CF\u5B8C\u6210\uFF0C\u53D1\u73B0 ${result.repos.length} \u4E2A\u672C\u5730 Codeup \u4ED3\u5E93`);
       } catch (err) {
         return appError(err);
       }

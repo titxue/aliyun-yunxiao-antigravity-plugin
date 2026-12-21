@@ -47,6 +47,7 @@ import {
   loadRepositories,
   renderBranchList,
   renderRepoList,
+  scanLocalClonedRepos,
   syncCloneControlsFromConfig,
   syncRepoDropdowns,
 } from './views/repos.js';
@@ -302,6 +303,7 @@ function bindEvents() {
         return;
       }
       await hydrateFromBootstrap(res);
+      void scanLocalClonedRepos({ forceRefresh: true });
       if (state.activeMr) await openMrDrawer(state.activeMr);
     } catch (err) {
       showErrorNotice(err.message);
@@ -346,11 +348,11 @@ function bindEvents() {
       btn.setAttribute('aria-pressed', 'true');
       state.repoScopeFilter = btn.dataset.repoScope;
       state.repoPage = 1;
-      if (state.repoScopeFilter === 'mine') {
+      if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
         state.loading.repos = true;
         renderRepoList();
         await Promise.all([
-          ensureMyRelatedReposLoaded(),
+          state.repoScopeFilter === 'mine' ? ensureMyRelatedReposLoaded() : scanLocalClonedRepos(),
           state.allRepositories.length === 0 ? loadAllRepositoriesForDropdowns() : Promise.resolve(),
         ]);
         state.loading.repos = false;
@@ -378,7 +380,7 @@ function bindEvents() {
     state.repoSearch = e.target.value.trim();
     clearTimeout(repoSearchTimer);
     repoSearchTimer = setTimeout(() => {
-      if (state.repoScopeFilter === 'mine') {
+      if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
         state.repoPage = 1;
         renderRepoList();
       } else {

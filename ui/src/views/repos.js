@@ -3,10 +3,106 @@
  */
 
 import { $, actions, getRepoCatalog, state, stripOrgPrefix } from '../core/state.js';
-import { callTool, openExternal } from '../core/bridge.js';
+import { callTool, isSidecarRuntime, openExternal } from '../core/bridge.js';
 import { escapeHtml, flashButtonLabel, formatRelativeTime, showErrorNotice, skeletonHtml } from '../core/utils.js';
 import { refreshPtSelect } from '../components/select.js';
 import { renderNotConfiguredEmpty, renderPaginationBar } from '../components/pagination.js';
+
+export function findLocalCloneForRepo(repo) {
+  if (!repo) return null;
+  const cleanPath = stripOrgPrefix(repo.pathWithNamespace || '', state.selectedOrgId).toLowerCase();
+  if (cleanPath && state.localClonedByFullPath.has(cleanPath)) {
+    return state.localClonedByFullPath.get(cleanPath);
+  }
+  const nameKey = String(repo.name || cleanPath.split('/').pop() || '').toLowerCase();
+  if (nameKey && state.localClonedByName.has(nameKey)) {
+    return state.localClonedByName.get(nameKey);
+  }
+  return null;
+}
+
+function scoreLocalCloneCandidate(item) {
+  const folder = String(item?.path || '').split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() || '';
+  const rn = String(item?.repoName || '').toLowerCase();
+  return folder && rn && folder === rn ? 2 : 1;
+}
+
+function indexLocalClonedRepos(list) {
+  const byFull = new Map();
+  const byName = new Map();
+  const upsert = (map, key, item) => {
+    if (!key) return;
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, { ...item, allPaths: [item.path] });
+      return;
+    }
+    const allPaths = prev.allPaths.includes(item.path) ? prev.allPaths : [...prev.allPaths, item.path];
+    if (scoreLocalCloneCandidate(item) > scoreLocalCloneCandidate(prev)) {
+      map.set(key, { ...item, allPaths });
+    } else {
+      prev.allPaths = allPaths;
+    }
+  };
+  for (const item of list || []) {
+    if (!item?.path) continue;
+    const fp = stripOrgPrefix(item.repoFullPath || '', state.selectedOrgId).toLowerCase();
+    const rn = String(item.repoName || fp.split('/').pop() || '').toLowerCase();
+    upsert(byFull, fp, item);
+    upsert(byName, rn, item);
+  }
+  state.localClonedRepos = list || [];
+  state.localClonedByFullPath = byFull;
+  state.localClonedByName = byName;
+}
+
+export async function scanLocalClonedRepos({ forceRefresh = false } = {}) {
+  if (!state.selectedOrgId) return;
+  if (!forceRefresh && state.localReposLoadedOrgId === state.selectedOrgId && state.localClonedRepos.length > 0) {
+    return;
+  }
+  if (state.localReposScanning) return;
+  const reqOrgId = state.selectedOrgId;
+  state.localReposScanning = true;
+  try {
+    const workspaceUris =
+      isSidecarRuntime && typeof window.sidecar?.getWorkspaceUris === 'function'
+        ? await Promise.race([
+            window.sidecar.getWorkspaceUris().catch(() => []),
+            new Promise((resolve) => setTimeout(() => resolve([]), 800)),
+          ])
+        : [];
+    const res = await callTool('yunxiao_app_scan_local_repos', {
+      orgId: reqOrgId,
+      workspaceUris,
+      forceRefresh,
+    });
+    if (state.selectedOrgId === reqOrgId) {
+      indexLocalClonedRepos(res.repos || []);
+      state.localReposLoadedOrgId = reqOrgId;
+    }
+  } catch {
+    // Non-fatal: keep repos list usable even if scan fails
+  } finally {
+    state.localReposScanning = false;
+    renderRepoList();
+  }
+}
+
+function getLocalRepositoriesAll() {
+  const q = state.repoSearch.trim().toLowerCase();
+  return getRepoCatalog().filter((repo) => {
+    const localInfo = findLocalCloneForRepo(repo);
+    if (!localInfo) return false;
+    if (!q) return true;
+    const cleanPath = stripOrgPrefix(repo.pathWithNamespace || repo.name, state.selectedOrgId).toLowerCase();
+    return (
+      cleanPath.includes(q) ||
+      String(repo.name || '').toLowerCase().includes(q) ||
+      String(localInfo.path || '').toLowerCase().includes(q)
+    );
+  });
+}
 
 function getMineRepositoriesAll() {
   const uid = String(state.user?.id || '');
@@ -24,29 +120,30 @@ function getMineRepositoriesAll() {
 }
 
 function getVisibleRepositoriesPage() {
-  if (state.repoScopeFilter !== 'mine') {
+  if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
+    const allFiltered =
+      state.repoScopeFilter === 'local' ? getLocalRepositoriesAll() : getMineRepositoriesAll();
+    const perPage = state.repoPerPage;
+    const totalPages = Math.max(1, Math.ceil(allFiltered.length / perPage));
+    const page = Math.min(Math.max(1, state.repoPage), totalPages);
+    const start = (page - 1) * perPage;
     return {
-      items: state.repositories,
-      pagination: state.repoPagination,
-      total: state.repoPagination?.total ?? state.repositories.length,
+      items: allFiltered.slice(start, start + perPage),
+      pagination: {
+        page,
+        perPage,
+        total: allFiltered.length,
+        totalPages,
+        hasPrev: page > 1,
+        hasNext: page < totalPages,
+      },
+      total: allFiltered.length,
     };
   }
-  const allMine = getMineRepositoriesAll();
-  const perPage = state.repoPerPage;
-  const totalPages = Math.max(1, Math.ceil(allMine.length / perPage));
-  const page = Math.min(Math.max(1, state.repoPage), totalPages);
-  const start = (page - 1) * perPage;
   return {
-    items: allMine.slice(start, start + perPage),
-    pagination: {
-      page,
-      perPage,
-      total: allMine.length,
-      totalPages,
-      hasPrev: page > 1,
-      hasNext: page < totalPages,
-    },
-    total: allMine.length,
+    items: state.repositories,
+    pagination: state.repoPagination,
+    total: state.repoPagination?.total ?? state.repositories.length,
   };
 }
 
@@ -86,24 +183,45 @@ function showCloneStatusBar({ message, repoDir, isWarn = false }) {
 
 async function cloneOrPullRepoFromRow(repo, btn) {
   if (!repo || !btn) return;
+  const localInfo = findLocalCloneForRepo(repo);
   const targetDir = state.config?.cloneDir || '';
   const protocol = state.config?.cloneProtocol === 'https' ? 'https' : 'ssh';
   const origText = btn.textContent;
   btn.disabled = true;
-  btn.textContent = '拉取中...';
+  btn.textContent = localInfo ? '更新中...' : '拉取中...';
   try {
+    const cleanPath = stripOrgPrefix(repo.pathWithNamespace || repo.name, state.selectedOrgId);
+    const repoShortName = repo.name || cleanPath.split('/').pop();
     const res = await callTool('yunxiao_app_clone_repository', {
-      repoName: repo.name || stripOrgPrefix(repo.pathWithNamespace, state.selectedOrgId).split('/').pop(),
+      repoName: repoShortName,
       sshUrl: repo.sshUrl || '',
       httpUrl: repo.httpUrl || '',
       webUrl: repo.webUrl || '',
       targetDir: targetDir || undefined,
+      existingRepoDir: localInfo?.path || undefined,
       protocol,
     });
     const shortLabel = res.action === 'cloned' ? '已克隆 ✓' : res.action === 'pulled' ? '已更新 ✓' : '已同步 ✓';
     btn.textContent = origText;
     btn.disabled = false;
     flashButtonLabel(btn, shortLabel, 2200);
+    if (res.repoDir) {
+      const updatedEntry = {
+        path: res.repoDir,
+        orgId: state.selectedOrgId,
+        repoFullPath: cleanPath,
+        repoName: repoShortName,
+        branch: res.branch || localInfo?.branch || repo.defaultBranch || '',
+      };
+      if (cleanPath) state.localClonedByFullPath.set(cleanPath.toLowerCase(), updatedEntry);
+      if (repoShortName) state.localClonedByName.set(repoShortName.toLowerCase(), updatedEntry);
+      if (!state.localClonedRepos.some((r) => r.path === res.repoDir)) {
+        state.localClonedRepos.push(updatedEntry);
+      }
+      if (res.action === 'cloned') {
+        renderRepoList();
+      }
+    }
     showCloneStatusBar({
       message: res.message || shortLabel,
       repoDir: res.repoDir || '',
@@ -112,7 +230,7 @@ async function cloneOrPullRepoFromRow(repo, btn) {
   } catch (err) {
     btn.textContent = origText;
     btn.disabled = false;
-    showErrorNotice(`拉取 ${repo.name} 失败：${err.message}`);
+    showErrorNotice(`${localInfo ? '更新' : '拉取'} ${repo.name} 失败：${err.message}`);
   }
 }
 
@@ -120,23 +238,34 @@ export function renderRepoList() {
   const container = $('repo-list');
   const { items: visibleRepos, pagination: activePagination, total: activeTotal } = getVisibleRepositoriesPage();
   const catalogTotal = state.allRepoTotal || state.repoPagination?.total || getRepoCatalog().length;
+  const localMatchedCount = getRepoCatalog().filter((r) => Boolean(findLocalCloneForRepo(r))).length;
   $('tab-repo-count').textContent = String(catalogTotal);
-  $('repo-card-heading').textContent = state.repoScopeFilter === 'mine' ? '与我相关的代码仓库' : '代码仓库';
-  if (state.repoScopeFilter === 'mine') {
+  $('repo-card-heading').textContent =
+    state.repoScopeFilter === 'mine'
+      ? '与我相关的代码仓库'
+      : state.repoScopeFilter === 'local'
+        ? '本地已拉取的代码仓库'
+        : '代码仓库';
+  if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
     $('repo-card-sub').textContent =
       activePagination?.totalPages > 1
         ? `匹配 ${activeTotal} / ${catalogTotal} 个 · 第 ${activePagination.page} / ${activePagination.totalPages} 页`
         : `匹配 ${activeTotal} / ${catalogTotal} 个`;
   } else {
+    const localSuffix = state.localReposScanning
+      ? ' · 扫描本地中...'
+      : localMatchedCount > 0
+        ? ` · 本地已有 ${localMatchedCount} 个`
+        : '';
     $('repo-card-sub').textContent =
       activePagination?.totalPages > 1
-        ? `共 ${activeTotal} 个仓库 · 第 ${activePagination.page} / ${activePagination.totalPages} 页`
-        : `共 ${activeTotal} 个仓库`;
+        ? `共 ${activeTotal} 个仓库${localSuffix} · 第 ${activePagination.page} / ${activePagination.totalPages} 页`
+        : `共 ${activeTotal} 个仓库${localSuffix}`;
   }
   actions.updateMetrics();
 
   const onRepoPageChange = (targetPage) => {
-    if (state.repoScopeFilter === 'mine') {
+    if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
       state.repoPage = targetPage;
       renderRepoList();
     } else {
@@ -155,10 +284,22 @@ export function renderRepoList() {
     return;
   }
   if (visibleRepos.length === 0) {
+    const emptyTitle =
+      state.repoScopeFilter === 'local'
+        ? '本机暂未检测到已拉取的云效仓库'
+        : state.repoScopeFilter === 'mine'
+          ? '暂无与本人相关的仓库'
+          : '未找到代码仓库';
+    const emptySub =
+      state.repoScopeFilter === 'local'
+        ? '可切换回「全部」点击「拉取」克隆代码到本地，或点右上角刷新重新扫描。'
+        : state.repoScopeFilter === 'mine'
+          ? '可切换回「全部」或通过搜索框定位仓库。'
+          : '尝试调整搜索关键词或切换组织。';
     container.innerHTML = `
       <div class="pt-empty-state">
-        <strong>${state.repoScopeFilter === 'mine' ? '暂无与本人相关的仓库' : '未找到代码仓库'}</strong>
-        <div class="pt-muted">${state.repoScopeFilter === 'mine' ? '可切换回「全部」或通过搜索框定位仓库。' : '尝试调整搜索关键词或切换组织。'}</div>
+        <strong>${emptyTitle}</strong>
+        <div class="pt-muted">${emptySub}</div>
       </div>
     `;
     renderPaginationBar('repo-pagination', activePagination, onRepoPageChange, false);
@@ -168,6 +309,16 @@ export function renderRepoList() {
   container.innerHTML = visibleRepos
     .map((repo, idx) => {
       const cleanPath = stripOrgPrefix(repo.pathWithNamespace || repo.name, state.selectedOrgId);
+      const localInfo = findLocalCloneForRepo(repo);
+      const extraCopies = localInfo?.allPaths?.length > 1 ? `（共 ${localInfo.allPaths.length} 处本地目录）` : '';
+      const localTitle = localInfo ? `本地路径：${localInfo.path}${extraCopies}` : '';
+      const localBadge = localInfo
+        ? `<span class="pt-pill pt-pill-open" title="${escapeHtml(localTitle)}">已拉取${localInfo.branch ? ` · ${escapeHtml(localInfo.branch)}` : ''}</span>`
+        : '';
+      const cloneActions = localInfo
+        ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-repo-open-local="${idx}" title="打开本地目录：${escapeHtml(localInfo.path)}">打开</button>
+           <button class="pt-btn pt-btn-sm" type="button" data-repo-clone="${idx}" title="在已有目录拉取最新代码：${escapeHtml(localInfo.path)}">更新</button>`
+        : `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-repo-clone="${idx}" title="克隆到目标目录">拉取</button>`;
       return `
       <div class="pt-list-row">
         <div class="pt-row-left">
@@ -175,13 +326,14 @@ export function renderRepoList() {
             <div class="pt-row-title" title="${escapeHtml(cleanPath)}">${escapeHtml(cleanPath)}</div>
             <div class="pt-row-sub">
               <span class="pt-chip-tag">${escapeHtml(repo.defaultBranch)}</span>
+              ${localBadge}
               ${repo.updatedAt ? `<span>更新于 ${escapeHtml(formatRelativeTime(repo.updatedAt))}</span>` : ''}
               ${repo.archived ? `<span class="pt-pill pt-pill-warn">已归档</span>` : ''}
             </div>
           </div>
         </div>
         <div class="pt-row-actions">
-          <button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-repo-clone="${idx}" title="克隆到目标目录（已存在则自动拉取更新）">拉取</button>
+          ${cloneActions}
           <button class="pt-btn pt-btn-sm" type="button" data-repo-mrs="${idx}">MR</button>
           <button class="pt-btn pt-btn-sm" type="button" data-repo-branches="${idx}">分支</button>
           ${repo.webUrl ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-repo-open="${idx}" title="在 Codeup 打开">↗</button>` : ''}
@@ -191,6 +343,18 @@ export function renderRepoList() {
     })
     .join('');
 
+  container.querySelectorAll('[data-repo-open-local]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const repo = visibleRepos[Number(btn.dataset.repoOpenLocal)];
+      const localInfo = findLocalCloneForRepo(repo);
+      if (!localInfo?.path) return;
+      try {
+        await callTool('yunxiao_app_open_local_dir', { dirPath: localInfo.path });
+      } catch (err) {
+        showErrorNotice(err.message);
+      }
+    });
+  });
   container.querySelectorAll('[data-repo-clone]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const repo = visibleRepos[Number(btn.dataset.repoClone)];
@@ -371,6 +535,7 @@ export async function loadAllRepositoriesForDropdowns() {
     }
     syncRepoDropdowns();
     matchLocalRepoDefaultBranchSelect(list);
+    void scanLocalClonedRepos();
     if (state.changeRequests.length > 0) {
       actions.renderMrList();
     }

@@ -20,6 +20,7 @@ import {
   isPlaceholderToken,
   openLocalDirectory,
   saveEnvConfig,
+  scanLocalCodeupRepos,
 } from '../workbench/yunxiao-client.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -208,6 +209,19 @@ app.api('/api/yunxiao_app_clone_repository', async (data = {}) => {
 app.api('/api/yunxiao_app_open_local_dir', async (data = {}) => {
   const openedPath = openLocalDirectory(data.dirPath);
   return { ok: true, openedPath };
+});
+
+app.api('/api/yunxiao_app_scan_local_repos', async (data = {}) => {
+  const workspacePaths = Array.isArray(data.workspaceUris)
+    ? data.workspaceUris.map(normalizeWorkspaceUri).filter(Boolean)
+    : [];
+  const result = scanLocalCodeupRepos({
+    orgId: data.orgId || '',
+    pluginRoot,
+    workspacePaths,
+    forceRefresh: Boolean(data.forceRefresh),
+  });
+  return { ok: true, ...result };
 });
 
 app.api('/api/yunxiao_app_clear_token', async () => {
