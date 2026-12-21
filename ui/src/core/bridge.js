@@ -154,6 +154,10 @@ export async function openAgentConversation(conversationId) {
   const id = String(conversationId || '').trim();
   if (!id) return false;
   try {
+    if (isSidecarRuntime && typeof window.sidecar?.ui?.toggleConversation === 'function') {
+      await window.sidecar.ui.toggleConversation(id);
+      return true;
+    }
     if (isSidecarRuntime && typeof window.sidecar?.agent?.openConversation === 'function') {
       await window.sidecar.agent.openConversation(id);
       return true;
