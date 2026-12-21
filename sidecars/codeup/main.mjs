@@ -352,6 +352,36 @@ app.api('/api/yunxiao_app_collect_daily_evidence', async (data = {}) => {
   return { ok: true, ...evidence };
 });
 
+app.api('/api/yunxiao_app_find_conversation', async (data = {}) => {
+  const titleQuery = String(data.title || '').trim();
+  const addr = process.env.ANTIGRAVITY_LS_ADDRESS || '';
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
+  if (!titleQuery || !addr) {
+    return { ok: true, conversationId: '' };
+  }
+  try {
+    const res = await fetch(`http://${addr}/product.v1.ConversationService/ListConversations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        ...(csrf ? { 'x-antigravity-csrf-token': csrf } : {}),
+      },
+      body: JSON.stringify({ pageSize: 20, includeArchived: false }),
+    });
+    if (!res.ok) return { ok: true, conversationId: '' };
+    const json = await res.json();
+    const list = Array.isArray(json?.conversations) ? json.conversations : [];
+    const hit = list.find((c) => {
+      const t = String(c?.annotations?.title || c?.state?.summary || '');
+      return t.includes(titleQuery) || (titleQuery.includes('云效日报') && /日报/.test(t));
+    });
+    return { ok: true, conversationId: hit?.id ? String(hit.id) : '' };
+  } catch {
+    return { ok: true, conversationId: '' };
+  }
+});
+
 // Auto-restart backend when installed JS files are updated on disk (paired with restart_policy: "always")
 const watchedBackendFiles = [
   __filename,

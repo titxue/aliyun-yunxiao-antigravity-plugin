@@ -930,6 +930,8 @@ export function createWorkbenchServer() {
         userName: z.string().optional(),
         userEmail: z.string().optional(),
         workspacePaths: z.array(z.string()).optional(),
+        allowedRepoNames: z.array(z.string()).optional(),
+        allowedRepoPaths: z.array(z.string()).optional(),
       },
       _meta: APP_ONLY_META,
     },

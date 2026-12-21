@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { loadPluginConfig, parseEnvFile } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
+import { detectCodeupRepo, loadPluginConfig, parseEnvFile } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -1893,6 +1893,8 @@ export class YunxiaoApiClient {
     userName = '',
     userEmail = '',
     workspacePaths = [],
+    allowedRepoNames = [],
+    allowedRepoPaths = [],
     pluginRoot = '',
   }) {
     if (!orgId || !date) {
@@ -2005,28 +2007,71 @@ export class YunxiaoApiClient {
         : Promise.resolve([]);
 
     // 3. Local Git commits on cleanDate across active workspace folders + cloneDir
+    //    Strictly filtered to repositories present in the current Yunxiao org's Codeup repo list.
     const gitPromise = (async () => {
       const cfg = getSafeConfigStatus(pluginRoot);
+      const stripOrg = (p) => {
+        const s = String(p || '').trim().replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+        if (!s) return '';
+        if (orgId && s.startsWith(`${orgId}/`)) return s.slice(orgId.length + 1).toLowerCase();
+        return s.replace(/^[0-9a-f]{20,32}\//i, '').toLowerCase();
+      };
+
+      const orgRepoNames = new Set(
+        (allowedRepoNames || []).map((n) => String(n || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const orgRepoPaths = new Set(
+        (allowedRepoPaths || []).map(stripOrg).filter(Boolean)
+      );
+
+      if (orgRepoNames.size === 0 && orgRepoPaths.size === 0) {
+        try {
+          const repos = await this.listRepositories({ orgId, page: 1, perPage: 100 });
+          for (const r of repos || []) {
+            if (r.name) orgRepoNames.add(String(r.name).trim().toLowerCase());
+            const cp = stripOrg(r.pathWithNamespace || r.name);
+            if (cp) {
+              orgRepoPaths.add(cp);
+              const tail = cp.split('/').pop();
+              if (tail) orgRepoNames.add(tail);
+            }
+          }
+        } catch {
+          // If repo listing fails, fall back to Codeup orgId check below
+        }
+      }
+
       const candidates = new Set();
-      const addIfGitRepo = (dirPath) => {
+      const addIfOrgCodeupRepo = (dirPath) => {
         if (!dirPath) return;
         try {
           const resolved = path.resolve(expandHomePath(dirPath));
-          if (fs.existsSync(path.join(resolved, '.git'))) {
-            candidates.add(resolved);
+          if (!fs.existsSync(path.join(resolved, '.git'))) return;
+          const detected = detectCodeupRepo(resolved, { pluginRoot });
+          if (!detected?.isCodeup) return;
+          if (detected.organizationId && orgId && detected.organizationId !== orgId) return;
+
+          if (orgRepoNames.size > 0 || orgRepoPaths.size > 0) {
+            const detFull = stripOrg(detected.repoFullPath || '');
+            const detName = String(detected.repoName || path.basename(resolved)).trim().toLowerCase();
+            const matched =
+              (detFull && orgRepoPaths.has(detFull)) ||
+              (detName && orgRepoNames.has(detName));
+            if (!matched) return;
           }
+          candidates.add(resolved);
         } catch {
           // Ignore invalid paths
         }
       };
 
-      for (const wp of workspacePaths || []) addIfGitRepo(wp);
+      for (const wp of workspacePaths || []) addIfOrgCodeupRepo(wp);
       const cloneRoot = path.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
       if (fs.existsSync(cloneRoot)) {
         try {
           for (const ent of fs.readdirSync(cloneRoot, { withFileTypes: true })) {
             if (ent.isDirectory() && !ent.name.startsWith('.')) {
-              addIfGitRepo(path.join(cloneRoot, ent.name));
+              addIfOrgCodeupRepo(path.join(cloneRoot, ent.name));
             }
           }
         } catch {

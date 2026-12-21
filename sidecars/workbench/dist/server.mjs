@@ -23429,6 +23429,8 @@ var YunxiaoApiClient = class {
     userName = "",
     userEmail = "",
     workspacePaths = [],
+    allowedRepoNames = [],
+    allowedRepoPaths = [],
     pluginRoot = ""
   }) {
     if (!orgId || !date3) {
@@ -23516,24 +23518,59 @@ var YunxiaoApiClient = class {
     ) : Promise.resolve([]);
     const gitPromise = (async () => {
       const cfg = getSafeConfigStatus(pluginRoot);
-      const candidates = /* @__PURE__ */ new Set();
-      const addIfGitRepo = (dirPath) => {
-        if (!dirPath) return;
+      const stripOrg = (p) => {
+        const s = String(p || "").trim().replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+        if (!s) return "";
+        if (orgId && s.startsWith(`${orgId}/`)) return s.slice(orgId.length + 1).toLowerCase();
+        return s.replace(/^[0-9a-f]{20,32}\//i, "").toLowerCase();
+      };
+      const orgRepoNames = new Set(
+        (allowedRepoNames || []).map((n) => String(n || "").trim().toLowerCase()).filter(Boolean)
+      );
+      const orgRepoPaths = new Set(
+        (allowedRepoPaths || []).map(stripOrg).filter(Boolean)
+      );
+      if (orgRepoNames.size === 0 && orgRepoPaths.size === 0) {
         try {
-          const resolved = path2.resolve(expandHomePath(dirPath));
-          if (fs2.existsSync(path2.join(resolved, ".git"))) {
-            candidates.add(resolved);
+          const repos = await this.listRepositories({ orgId, page: 1, perPage: 100 });
+          for (const r of repos || []) {
+            if (r.name) orgRepoNames.add(String(r.name).trim().toLowerCase());
+            const cp = stripOrg(r.pathWithNamespace || r.name);
+            if (cp) {
+              orgRepoPaths.add(cp);
+              const tail = cp.split("/").pop();
+              if (tail) orgRepoNames.add(tail);
+            }
           }
         } catch {
         }
+      }
+      const candidates = /* @__PURE__ */ new Set();
+      const addIfOrgCodeupRepo = (dirPath) => {
+        if (!dirPath) return;
+        try {
+          const resolved = path2.resolve(expandHomePath(dirPath));
+          if (!fs2.existsSync(path2.join(resolved, ".git"))) return;
+          const detected = detectCodeupRepo(resolved, { pluginRoot });
+          if (!detected?.isCodeup) return;
+          if (detected.organizationId && orgId && detected.organizationId !== orgId) return;
+          if (orgRepoNames.size > 0 || orgRepoPaths.size > 0) {
+            const detFull = stripOrg(detected.repoFullPath || "");
+            const detName = String(detected.repoName || path2.basename(resolved)).trim().toLowerCase();
+            const matched = detFull && orgRepoPaths.has(detFull) || detName && orgRepoNames.has(detName);
+            if (!matched) return;
+          }
+          candidates.add(resolved);
+        } catch {
+        }
       };
-      for (const wp of workspacePaths || []) addIfGitRepo(wp);
+      for (const wp of workspacePaths || []) addIfOrgCodeupRepo(wp);
       const cloneRoot = path2.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
       if (fs2.existsSync(cloneRoot)) {
         try {
           for (const ent of fs2.readdirSync(cloneRoot, { withFileTypes: true })) {
             if (ent.isDirectory() && !ent.name.startsWith(".")) {
-              addIfGitRepo(path2.join(cloneRoot, ent.name));
+              addIfOrgCodeupRepo(path2.join(cloneRoot, ent.name));
             }
           }
         } catch {
@@ -24671,7 +24708,9 @@ function createWorkbenchServer() {
         userId: external_exports.string().optional(),
         userName: external_exports.string().optional(),
         userEmail: external_exports.string().optional(),
-        workspacePaths: external_exports.array(external_exports.string()).optional()
+        workspacePaths: external_exports.array(external_exports.string()).optional(),
+        allowedRepoNames: external_exports.array(external_exports.string()).optional(),
+        allowedRepoPaths: external_exports.array(external_exports.string()).optional()
       },
       _meta: APP_ONLY_META
     },

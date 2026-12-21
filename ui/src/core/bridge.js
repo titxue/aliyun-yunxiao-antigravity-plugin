@@ -118,24 +118,55 @@ export async function startReviewConversation(message, title) {
   await window.sidecar.agent.startConversation(message, title);
 }
 
+function extractConversationId(res) {
+  if (!res) return '';
+  if (typeof res === 'string') return res.trim();
+  return String(
+    res.conversationId ||
+      res.cascadeId ||
+      res.id ||
+      res._meta?.['com.google.antigravity/message']?.conversationId ||
+      ''
+  ).trim();
+}
+
 export async function startNewAgentConversation(text, title = '') {
   if (isSidecarRuntime) {
     if (typeof window.sidecar?.agent?.startConversation === 'function') {
-      await window.sidecar.agent.startConversation(text, title || undefined);
-      return 'new';
+      const res = await window.sidecar.agent.startConversation(text, title || undefined);
+      return { mode: 'new', conversationId: extractConversationId(res) };
     }
     if (typeof window.sidecar?.agent?.sendMessage === 'function') {
-      await window.sidecar.agent.sendMessage(text);
-      return 'current';
+      const res = await window.sidecar.agent.sendMessage(text);
+      return { mode: 'current', conversationId: extractConversationId(res) };
     }
     throw new Error('当前视图不支持向对话发送消息');
   }
-  await app.sendMessage({
+  const res = await app.sendMessage({
     role: 'user',
     content: [{ type: 'text', text }],
     _meta: { 'com.google.antigravity/message': { target: 'new' } },
   });
-  return 'new';
+  return { mode: 'new', conversationId: extractConversationId(res) };
+}
+
+export async function openAgentConversation(conversationId) {
+  const id = String(conversationId || '').trim();
+  if (!id) return false;
+  try {
+    if (isSidecarRuntime && typeof window.sidecar?.agent?.openConversation === 'function') {
+      await window.sidecar.agent.openConversation(id);
+      return true;
+    }
+    if (isSidecarRuntime && typeof window.sidecar?.ui?.openConversation === 'function') {
+      await window.sidecar.ui.openConversation(id);
+      return true;
+    }
+  } catch {
+    // Fallback to conversation:// URI below
+  }
+  await openExternal(`conversation://${id}`);
+  return true;
 }
 
 export async function sendAgentMessage(text) {

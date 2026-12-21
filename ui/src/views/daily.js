@@ -2,8 +2,13 @@
  * Personal Daily Report dashboard, Chinese statutory holiday engine, full-sync & 1-click writers.
  */
 
-import { $, actions, resolveMrRepoDisplay, state } from '../core/state.js';
-import { callTool, isSidecarRuntime, startNewAgentConversation } from '../core/bridge.js';
+import { $, actions, getRepoCatalog, resolveMrRepoDisplay, state } from '../core/state.js';
+import {
+  callTool,
+  isSidecarRuntime,
+  openAgentConversation,
+  startNewAgentConversation,
+} from '../core/bridge.js';
 import {
   escapeHtml,
   flashButtonLabel,
@@ -677,10 +682,14 @@ function renderDailyAiBanner() {
         </span>
       </div>
       <div class="pt-toolbar" style="gap:8px;flex:none;">
+        ${first.conversationId ? `<button id="btn-daily-ai-open-conv" class="pt-link-btn" type="button">打开会话</button>` : ''}
         <button id="btn-daily-ai-sync-now" class="pt-link-btn" type="button">立即刷新</button>
         <button id="btn-daily-ai-dismiss" class="pt-link-btn" type="button" style="color:var(--pt-muted);">收起</button>
       </div>
     `;
+    $('btn-daily-ai-open-conv')?.addEventListener('click', () => {
+      void openAgentConversation(first.conversationId);
+    });
     $('btn-daily-ai-sync-now')?.addEventListener('click', () => {
       void pollPendingAiDailyReports(true);
     });
@@ -701,10 +710,14 @@ function renderDailyAiBanner() {
         <span style="color:${color};font-weight:500;">${escapeHtml(notice.message)}</span>
       </div>
       <div class="pt-toolbar" style="gap:8px;flex:none;">
+        ${notice.conversationId ? `<button id="btn-daily-ai-open-conv" class="pt-link-btn" type="button">打开会话</button>` : ''}
         ${notice.task ? `<button id="btn-daily-ai-open-task" class="pt-link-btn" type="button">查看详情</button>` : ''}
         <button id="btn-daily-ai-close-notice" class="pt-link-btn" type="button" style="color:var(--pt-muted);">关闭</button>
       </div>
     `;
+    $('btn-daily-ai-open-conv')?.addEventListener('click', () => {
+      void openAgentConversation(notice.conversationId);
+    });
     $('btn-daily-ai-open-task')?.addEventListener('click', () => {
       if (notice.task) {
         actions.setActiveTab('workitems');
@@ -739,6 +752,7 @@ async function pollPendingAiDailyReports(manual = false) {
         date: isoDate,
         message: `${isoDate} AI 日报仍在后台处理或尚未写入，可在左侧会话查看进度后点右上角刷新`,
         task: null,
+        conversationId: job.conversationId || '',
       };
       anyChanged = true;
       continue;
@@ -782,6 +796,7 @@ async function pollPendingAiDailyReports(manual = false) {
                 ? `✓ ${isoDate} 日报正文已由 AI 更新到云效（${matched.serialNumber || matched.subject}）`
                 : `✓ ${isoDate} 日报已由 AI 写入云效（${matched.serialNumber || matched.subject}）`,
             task: matched,
+            conversationId: job.conversationId || '',
           };
           anyChanged = true;
         }
@@ -878,6 +893,9 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
             new Promise((resolve) => setTimeout(() => resolve([]), 800)),
           ])
         : [];
+    const catalog = getRepoCatalog();
+    const allowedRepoNames = catalog.map((r) => r.name).filter(Boolean);
+    const allowedRepoPaths = catalog.map((r) => r.pathWithNamespace).filter(Boolean);
     const evidence = await callTool('yunxiao_app_collect_daily_evidence', {
       orgId: state.selectedOrgId,
       spaceId: state.dailyProjectId,
@@ -886,6 +904,8 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
       userName: state.user.name || state.user.username || '',
       userEmail: state.user.email || '',
       workspaceUris,
+      allowedRepoNames,
+      allowedRepoPaths,
     });
 
     if (triggerBtn) {
@@ -919,7 +939,9 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
       '3. 写入成功后，在对话中展示完整的日报正文与云效任务链接供我核对。',
     ].join('\n');
 
-    await startNewAgentConversation(prompt, `云效日报 ${isoDate}`);
+    const convTitle = `云效日报 ${isoDate}`;
+    const startRes = await startNewAgentConversation(prompt, convTitle);
+    const conversationId = startRes?.conversationId || '';
     state.dailyAiNotice = null;
     state.dailyAiPending.set(isoDate, {
       date: isoDate,
@@ -928,9 +950,38 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
       prevUpdatedAt: existingTask?.updatedAt || '',
       prevDesc: existingTask?.description || '',
       stats: evidence?.stats || {},
+      conversationId,
+      convTitle,
     });
     startDailyAiPolling();
     renderDailyView();
+
+    if (!conversationId && isSidecarRuntime) {
+      const resolveConvId = async (attempt = 1) => {
+        try {
+          const found = await callTool('yunxiao_app_find_conversation', { title: convTitle });
+          if (found?.conversationId) {
+            const pendingJob = state.dailyAiPending.get(isoDate);
+            if (pendingJob) {
+              pendingJob.conversationId = found.conversationId;
+              renderDailyAiBanner();
+              return;
+            }
+            if (state.dailyAiNotice && state.dailyAiNotice.date === isoDate && !state.dailyAiNotice.conversationId) {
+              state.dailyAiNotice.conversationId = found.conversationId;
+              renderDailyAiBanner();
+            }
+            return;
+          }
+        } catch {
+          // Best-effort lookup; keep running without button if unavailable
+        }
+        if (attempt < 2 && state.dailyAiPending.has(isoDate)) {
+          setTimeout(() => void resolveConvId(attempt + 1), 2000);
+        }
+      };
+      setTimeout(() => void resolveConvId(1), 1200);
+    }
   } catch (err) {
     if (triggerBtn) {
       triggerBtn.textContent = origText;
