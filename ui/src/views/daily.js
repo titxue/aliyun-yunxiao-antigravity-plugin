@@ -672,8 +672,11 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
 
   try {
     const workspaceUris =
-      isSidecarRuntime && window.sidecar?.getWorkspaceUris
-        ? await window.sidecar.getWorkspaceUris().catch(() => [])
+      isSidecarRuntime && typeof window.sidecar?.getWorkspaceUris === 'function'
+        ? await Promise.race([
+            window.sidecar.getWorkspaceUris().catch(() => []),
+            new Promise((resolve) => setTimeout(() => resolve([]), 800)),
+          ])
         : [];
     const evidence = await callTool('yunxiao_app_collect_daily_evidence', {
       orgId: state.selectedOrgId,
@@ -684,6 +687,10 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
       userEmail: state.user.email || '',
       workspaceUris,
     });
+
+    if (triggerBtn) {
+      triggerBtn.textContent = '新建会话...';
+    }
 
     const projectName =
       state.projects.find((p) => p.id === state.dailyProjectId)?.name || state.dailyProjectId;
