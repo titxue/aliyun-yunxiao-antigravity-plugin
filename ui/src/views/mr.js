@@ -526,12 +526,73 @@ export function renderMrList() {
   renderPaginationBar('mr-pagination', state.mrPagination, (p) => loadChangeRequests(p), false);
 }
 
-export async function loadChangeRequests(page = 1) {
+const MR_SWR_STORAGE_KEY = 'yunxiao_mr_list_swr_v1';
+const MR_SWR_TTL_MS = 30_000;
+
+function buildMrSwrKey(page) {
+  return `${state.selectedOrgId || ''}::${state.mrStateFilter || 'opened'}::${state.mrScopeFilter || 'all'}::${state.mrRepoFilter || ''}::${page}`;
+}
+
+function readMrSwrSnapshot(key) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MR_SWR_STORAGE_KEY) || '{}');
+    const entry = raw?.[key];
+    if (!entry || !Array.isArray(entry.list)) return null;
+    if (Date.now() - Number(entry.savedAt || 0) > MR_SWR_TTL_MS) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeMrSwrSnapshot(key, list, pagination) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MR_SWR_STORAGE_KEY) || '{}');
+    raw[key] = { savedAt: Date.now(), list, pagination };
+    const keys = Object.keys(raw);
+    if (keys.length > 8) {
+      keys
+        .sort((a, b) => (raw[b]?.savedAt || 0) - (raw[a]?.savedAt || 0))
+        .slice(8)
+        .forEach((k) => delete raw[k]);
+    }
+    localStorage.setItem(MR_SWR_STORAGE_KEY, JSON.stringify(raw));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearMrSwrSnapshot() {
+  try {
+    localStorage.removeItem(MR_SWR_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+let mrLoadSeq = 0;
+
+export async function loadChangeRequests(page = 1, { forceRefresh = false } = {}) {
   if (!state.selectedOrgId) return;
   const targetPage = Math.max(1, Number(page) || 1);
+  const reqSeq = ++mrLoadSeq;
   state.mrPage = targetPage;
-  state.loading.mrs = true;
-  renderMrList();
+
+  const canUseSwr = !forceRefresh && !state.mrSearch;
+  const swrKey = canUseSwr ? buildMrSwrKey(targetPage) : '';
+  const snapshot = swrKey ? readMrSwrSnapshot(swrKey) : null;
+
+  if (snapshot) {
+    // Instant 0ms render from 30s SWR snapshot while revalidating silently in background
+    state.changeRequests = snapshot.list;
+    state.mrPagination = snapshot.pagination || null;
+    state.loading.mrs = false;
+    renderMrList();
+  } else {
+    state.loading.mrs = true;
+    renderMrList();
+  }
+
   try {
     const uid = state.user?.id || '';
     const res = await callTool('yunxiao_app_list_change_requests', {
@@ -543,7 +604,9 @@ export async function loadChangeRequests(page = 1) {
       search: state.mrSearch || undefined,
       page: targetPage,
       perPage: state.mrPerPage,
+      forceRefresh: forceRefresh || undefined,
     });
+    if (reqSeq !== mrLoadSeq) return;
     let list = res.changeRequests || [];
     // Client-side guard in case an older background Sidecar process has not restarted yet
     if (state.mrScopeFilter === 'authored' && (uid || state.user?.name)) {
@@ -561,6 +624,9 @@ export async function loadChangeRequests(page = 1) {
     }
     state.changeRequests = list;
     state.mrPagination = res.pagination || null;
+    if (swrKey) {
+      writeMrSwrSnapshot(swrKey, list, state.mrPagination);
+    }
     // Record user's own MR repos opportunistically
     if (uid) {
       for (const mr of state.changeRequests) {
@@ -570,9 +636,13 @@ export async function loadChangeRequests(page = 1) {
       }
     }
   } catch (err) {
-    showErrorNotice(err.message);
+    if (!snapshot) {
+      showErrorNotice(err.message);
+    }
   } finally {
-    state.loading.mrs = false;
-    renderMrList();
+    if (reqSeq === mrLoadSeq) {
+      state.loading.mrs = false;
+      renderMrList();
+    }
   }
 }

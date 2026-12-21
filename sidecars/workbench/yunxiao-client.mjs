@@ -317,10 +317,14 @@ const LOCAL_SCAN_CACHE_FILE = path.join(os.homedir(), '.yunxiao-local-repos-cach
 
 const apiResponseCache = new Map();
 const apiInflight = new Map();
+const mrListSwrCache = new Map();
+const MR_LIST_FRESH_MS = 10_000;
+const MR_LIST_SWR_MS = 30_000;
 
 export function clearApiCaches() {
   apiResponseCache.clear();
   mrSnapshotCache.clear();
+  mrListSwrCache.clear();
 }
 
 async function cachedApiCall(cacheKey, ttlMs, loader, { forceRefresh = false } = {}) {
@@ -1523,31 +1527,78 @@ export class YunxiaoApiClient {
     createdBefore = '',
     page = 1,
     perPage = 20,
+    forceRefresh = false,
   }) {
     if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
-    const { data, headers } = await this.requestWithMeta(
-      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/changeRequests`,
-      {
-        query: {
-          projectIds,
-          authorIds,
-          reviewerIds,
-          state,
-          search,
-          createdAfter,
-          createdBefore,
-          page,
-          perPage,
-          orderBy: 'updated_at',
-          sort: 'desc',
-        },
-      }
-    );
-    const items = unwrapArray(data).map((item) => normalizeChangeRequest(item, orgId));
-    return {
-      items,
-      pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+    const fetchLive = async () => {
+      const { data, headers } = await this.requestWithMeta(
+        `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/changeRequests`,
+        {
+          query: {
+            projectIds,
+            authorIds,
+            reviewerIds,
+            state,
+            search,
+            createdAfter,
+            createdBefore,
+            page,
+            perPage,
+            orderBy: 'updated_at',
+            sort: 'desc',
+          },
+        }
+      );
+      const items = unwrapArray(data).map((item) => normalizeChangeRequest(item, orgId));
+      return {
+        items,
+        pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+      };
     };
+
+    const cacheable = !search && !createdAfter && !createdBefore;
+    if (!cacheable) {
+      return fetchLive();
+    }
+
+    const tokenKey = String(this.token || '').slice(-6);
+    const cacheKey = `mr-list::${tokenKey}::${orgId}::${projectIds}::${authorIds}::${reviewerIds}::${state}::${page}::${perPage}`;
+
+    const runAndStore = () => {
+      const existing = apiInflight.get(cacheKey);
+      if (existing) return existing;
+      const p = fetchLive()
+        .then((value) => {
+          mrListSwrCache.set(cacheKey, { fetchedAt: Date.now(), value });
+          if (mrListSwrCache.size > 40) {
+            const oldestKey = mrListSwrCache.keys().next().value;
+            if (oldestKey) mrListSwrCache.delete(oldestKey);
+          }
+          return value;
+        })
+        .finally(() => {
+          if (apiInflight.get(cacheKey) === p) apiInflight.delete(cacheKey);
+        });
+      apiInflight.set(cacheKey, p);
+      return p;
+    };
+
+    if (!forceRefresh) {
+      const hit = mrListSwrCache.get(cacheKey);
+      if (hit) {
+        const age = Date.now() - hit.fetchedAt;
+        if (age < MR_LIST_FRESH_MS) {
+          return hit.value;
+        }
+        if (age < MR_LIST_SWR_MS) {
+          // Stale-while-revalidate: return snapshot in 0ms and refresh silently in background
+          void runAndStore().catch(() => {});
+          return hit.value;
+        }
+      }
+    }
+
+    return runAndStore();
   }
 
   async listChangeRequests(args) {

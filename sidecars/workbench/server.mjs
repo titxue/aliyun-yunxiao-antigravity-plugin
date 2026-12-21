@@ -484,6 +484,7 @@ export function createWorkbenchServer() {
         search: z.string().optional(),
         page: z.number().int().min(1).optional(),
         perPage: z.number().int().min(1).max(50).optional(),
+        forceRefresh: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
     },

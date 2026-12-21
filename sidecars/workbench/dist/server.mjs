@@ -22087,6 +22087,9 @@ var LOCAL_SCAN_DISK_TTL_MS = 10 * 6e4;
 var LOCAL_SCAN_CACHE_FILE = path2.join(os2.homedir(), ".yunxiao-local-repos-cache.json");
 var apiResponseCache = /* @__PURE__ */ new Map();
 var apiInflight = /* @__PURE__ */ new Map();
+var mrListSwrCache = /* @__PURE__ */ new Map();
+var MR_LIST_FRESH_MS = 1e4;
+var MR_LIST_SWR_MS = 3e4;
 async function cachedApiCall(cacheKey, ttlMs, loader, { forceRefresh = false } = {}) {
   if (!forceRefresh) {
     const hit = apiResponseCache.get(cacheKey);
@@ -23084,32 +23087,72 @@ var YunxiaoApiClient = class {
     createdAfter = "",
     createdBefore = "",
     page = 1,
-    perPage = 20
+    perPage = 20,
+    forceRefresh = false
   }) {
     if (!orgId) throw new Error("\u7F3A\u5C11\u7EC4\u7EC7 ID\uFF08organizationId\uFF09\u3002");
-    const { data, headers } = await this.requestWithMeta(
-      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/changeRequests`,
-      {
-        query: {
-          projectIds,
-          authorIds,
-          reviewerIds,
-          state,
-          search,
-          createdAfter,
-          createdBefore,
-          page,
-          perPage,
-          orderBy: "updated_at",
-          sort: "desc"
+    const fetchLive = async () => {
+      const { data, headers } = await this.requestWithMeta(
+        `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/changeRequests`,
+        {
+          query: {
+            projectIds,
+            authorIds,
+            reviewerIds,
+            state,
+            search,
+            createdAfter,
+            createdBefore,
+            page,
+            perPage,
+            orderBy: "updated_at",
+            sort: "desc"
+          }
+        }
+      );
+      const items = unwrapArray(data).map((item) => normalizeChangeRequest(item, orgId));
+      return {
+        items,
+        pagination: parsePaginationHeaders(headers, page, perPage, items.length)
+      };
+    };
+    const cacheable = !search && !createdAfter && !createdBefore;
+    if (!cacheable) {
+      return fetchLive();
+    }
+    const tokenKey = String(this.token || "").slice(-6);
+    const cacheKey = `mr-list::${tokenKey}::${orgId}::${projectIds}::${authorIds}::${reviewerIds}::${state}::${page}::${perPage}`;
+    const runAndStore = () => {
+      const existing = apiInflight.get(cacheKey);
+      if (existing) return existing;
+      const p = fetchLive().then((value) => {
+        mrListSwrCache.set(cacheKey, { fetchedAt: Date.now(), value });
+        if (mrListSwrCache.size > 40) {
+          const oldestKey = mrListSwrCache.keys().next().value;
+          if (oldestKey) mrListSwrCache.delete(oldestKey);
+        }
+        return value;
+      }).finally(() => {
+        if (apiInflight.get(cacheKey) === p) apiInflight.delete(cacheKey);
+      });
+      apiInflight.set(cacheKey, p);
+      return p;
+    };
+    if (!forceRefresh) {
+      const hit = mrListSwrCache.get(cacheKey);
+      if (hit) {
+        const age = Date.now() - hit.fetchedAt;
+        if (age < MR_LIST_FRESH_MS) {
+          return hit.value;
+        }
+        if (age < MR_LIST_SWR_MS) {
+          void runAndStore().catch(() => {
+          });
+          return hit.value;
         }
       }
-    );
-    const items = unwrapArray(data).map((item) => normalizeChangeRequest(item, orgId));
-    return {
-      items,
-      pagination: parsePaginationHeaders(headers, page, perPage, items.length)
-    };
+    }
+    return runAndStore();
   }
   async listChangeRequests(args) {
     const { items } = await this.listChangeRequestsPaged(args);
@@ -24722,7 +24765,8 @@ function createWorkbenchServer() {
         state: external_exports.enum(["opened", "merged", "closed", ""]).optional(),
         search: external_exports.string().optional(),
         page: external_exports.number().int().min(1).optional(),
-        perPage: external_exports.number().int().min(1).max(50).optional()
+        perPage: external_exports.number().int().min(1).max(50).optional(),
+        forceRefresh: external_exports.boolean().optional()
       },
       _meta: APP_ONLY_META
     },

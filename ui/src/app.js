@@ -21,7 +21,14 @@ import {
   setNewMrDescMode,
   setNewTaskDescMode,
 } from './components/modals.js';
-import { loadChangeRequests, loadMrGroups, renderMrList, setMrViewMode, updateMetrics } from './views/mr.js';
+import {
+  clearMrSwrSnapshot,
+  loadChangeRequests,
+  loadMrGroups,
+  renderMrList,
+  setMrViewMode,
+  updateMetrics,
+} from './views/mr.js';
 import { closeMrDetail, openMrDrawer, setActiveDetailTab } from './views/mr-detail.js';
 import {
   closeWiDetail,
@@ -297,6 +304,7 @@ function bindEvents() {
     btn.disabled = true;
     try {
       if (await checkSidecarHotReload()) return;
+      clearMrSwrSnapshot();
       const uris = isSidecarRuntime ? await window.sidecar.getWorkspaceUris().catch(() => []) : [];
       const res = await callTool('yunxiao_app_get_state', { workspaceUris: uris, forceRefresh: true });
       if (res?.uiVersion && state.bootUiVersion && res.uiVersion !== state.bootUiVersion) {
@@ -752,8 +760,9 @@ function bindEvents() {
       });
 
       closeCreateMrModal();
+      clearMrSwrSnapshot();
       setActiveTab('pull-requests');
-      await loadChangeRequests(1);
+      await loadChangeRequests(1, { forceRefresh: true });
       if (state.mrViewMode === 'grouped') await loadMrGroups(true);
     } catch (err) {
       errBox.textContent = err.message;
