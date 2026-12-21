@@ -226,9 +226,17 @@ export async function hydrateFromBootstrap(data) {
       await actions.loadDailyTasks();
     } else if (targetTab === 'branches' && state.branchRepoId) {
       await actions.loadBranches(1);
-    } else if (state.projects.length === 0) {
-      // Quietly warm projects list in background after first screen is ready
-      void actions.loadProjects();
+    } else {
+      // Quietly warm projects + page-1 workitems in background after first screen is painted
+      // so the 需求/任务 tab count badge is accurate immediately and switching tabs is instant.
+      void (async () => {
+        if (state.projects.length === 0) {
+          await actions.loadProjects();
+        }
+        if (state.wiProjectId && state.workitems.length === 0) {
+          await actions.loadWorkitems(1);
+        }
+      })();
     }
   } else {
     actions.renderMrList();
