@@ -14,6 +14,7 @@ import { startSidebar } from './sidebar.mjs';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  clearApiCaches,
   cloneOrPullRepository,
   createClientFromConfig,
   getSafeConfigStatus,
@@ -71,7 +72,14 @@ function loadSidecarHtml() {
   return '<!doctype html><html><body><p>sidecar.html not built. Run npm run build.</p></body></html>';
 }
 
-async function buildBootstrapState({ workspaceUris = [], workspacePath = '', tab = '', state = 'opened', search = '' } = {}) {
+async function buildBootstrapState({
+  workspaceUris = [],
+  workspacePath = '',
+  tab = '',
+  state = 'opened',
+  search = '',
+  forceRefresh = false,
+} = {}) {
   const config = getSafeConfigStatus(pluginRoot);
 
   const candidates = [];
@@ -101,8 +109,9 @@ async function buildBootstrapState({ workspaceUris = [], workspacePath = '', tab
 
   if (config.configured) {
     try {
+      if (forceRefresh) clearApiCaches();
       const client = createClientFromConfig(pluginRoot);
-      const verified = await client.verifyConnection();
+      const verified = await client.verifyConnection({ forceRefresh: Boolean(forceRefresh) });
       user = verified.user;
       organizations = verified.organizations;
     } catch (err) {
@@ -163,7 +172,8 @@ app.api('/api/yunxiao_app_save_config', async (data = {}) => {
     throw new Error('请输入有效的阿里云效个人访问令牌（通常以 pt- 开头）。');
   }
 
-  const verified = await client.verifyConnection();
+  const verified = await client.verifyConnection({ forceRefresh: true });
+  clearApiCaches();
   let savedPath = '';
   if (!data.testOnly) {
     savedPath = saveEnvConfig({
@@ -215,7 +225,7 @@ app.api('/api/yunxiao_app_scan_local_repos', async (data = {}) => {
   const workspacePaths = Array.isArray(data.workspaceUris)
     ? data.workspaceUris.map(normalizeWorkspaceUri).filter(Boolean)
     : [];
-  const result = scanLocalCodeupRepos({
+  const result = await scanLocalCodeupRepos({
     orgId: data.orgId || '',
     pluginRoot,
     workspacePaths,
@@ -225,6 +235,7 @@ app.api('/api/yunxiao_app_scan_local_repos', async (data = {}) => {
 });
 
 app.api('/api/yunxiao_app_clear_token', async () => {
+  clearApiCaches();
   const savedPath = saveEnvConfig({ clearToken: true });
   return {
     ok: true,

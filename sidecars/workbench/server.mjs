@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  clearApiCaches,
   cloneOrPullRepository,
   createClientFromConfig,
   getSafeConfigStatus,
@@ -404,7 +405,7 @@ export function createWorkbenchServer() {
               return u;
             }).filter(Boolean)
           : [];
-        const result = scanLocalCodeupRepos({
+        const result = await scanLocalCodeupRepos({
           orgId: args.orgId || '',
           pluginRoot,
           workspacePaths,

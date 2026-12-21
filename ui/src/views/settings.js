@@ -72,7 +72,7 @@ export function syncDailyFeatureVisibility() {
   }
 }
 
-export function setActiveTab(tabName) {
+export function setActiveTab(tabName, { skipLoad = false } = {}) {
   if (tabName === 'daily' && !isDailyEnabled()) {
     tabName = 'pull-requests';
   }
@@ -92,7 +92,9 @@ export function setActiveTab(tabName) {
   }
   if (tabName === 'settings') {
     populateSettingsForm();
-  } else if (tabName === 'pull-requests' && state.selectedOrgId && state.changeRequests.length === 0) {
+  }
+  if (skipLoad) return;
+  if (tabName === 'pull-requests' && state.selectedOrgId && state.changeRequests.length === 0) {
     actions.loadChangeRequests();
   } else if (tabName === 'workitems' && state.selectedOrgId) {
     if (state.projects.length === 0) {
@@ -199,7 +201,7 @@ export async function hydrateFromBootstrap(data) {
   }
 
   const targetTab = data.initialTab || (state.user ? 'pull-requests' : 'settings');
-  setActiveTab(targetTab);
+  setActiveTab(targetTab, { skipLoad: true });
 
   if (state.user && state.selectedOrgId) {
     state.mrPage = 1;
@@ -207,14 +209,27 @@ export async function hydrateFromBootstrap(data) {
     state.wiPage = 1;
     state.repoPage = 1;
     state.branchPage = 1;
-    const initLoads = [actions.loadAllRepositoriesForDropdowns(), actions.loadChangeRequests(1), actions.loadProjects()];
-    if (state.mrViewMode === 'grouped') initLoads.push(actions.loadMrGroups(true));
-    await Promise.all(initLoads);
-    const postProjectLoads = [];
-    if (state.wiProjectId) postProjectLoads.push(actions.loadWorkitems(1));
-    if (isDailyEnabled() && state.dailyProjectId) postProjectLoads.push(actions.loadDailyTasks());
-    if (state.activeTab === 'branches' && state.branchRepoId) postProjectLoads.push(actions.loadBranches(1));
-    if (postProjectLoads.length > 0) await Promise.all(postProjectLoads);
+
+    // Prioritize active tab + repo catalog so first screen paints immediately without competing with hidden tabs
+    const primaryLoads = [actions.loadAllRepositoriesForDropdowns()];
+    if (targetTab === 'pull-requests' || targetTab === 'settings') {
+      primaryLoads.push(actions.loadChangeRequests(1));
+      if (state.mrViewMode === 'grouped') primaryLoads.push(actions.loadMrGroups(true));
+    } else if (targetTab === 'workitems' || targetTab === 'daily') {
+      primaryLoads.push(actions.loadProjects());
+    }
+    await Promise.all(primaryLoads);
+
+    if (targetTab === 'workitems' && state.wiProjectId) {
+      await actions.loadWorkitems(1);
+    } else if (targetTab === 'daily' && isDailyEnabled() && state.dailyProjectId) {
+      await actions.loadDailyTasks();
+    } else if (targetTab === 'branches' && state.branchRepoId) {
+      await actions.loadBranches(1);
+    } else if (state.projects.length === 0) {
+      // Quietly warm projects list in background after first screen is ready
+      void actions.loadProjects();
+    }
   } else {
     actions.renderMrList();
     actions.renderWorkitemList();

@@ -311,7 +311,80 @@ export async function cloneOrPullRepository({
 }
 
 const localCodeupScanCache = new Map();
-const LOCAL_SCAN_TTL_MS = 60_000;
+const LOCAL_SCAN_TTL_MS = 120_000;
+const LOCAL_SCAN_DISK_TTL_MS = 10 * 60_000;
+const LOCAL_SCAN_CACHE_FILE = path.join(os.homedir(), '.yunxiao-local-repos-cache.json');
+
+const apiResponseCache = new Map();
+const apiInflight = new Map();
+
+export function clearApiCaches() {
+  apiResponseCache.clear();
+  mrSnapshotCache.clear();
+}
+
+async function cachedApiCall(cacheKey, ttlMs, loader, { forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const hit = apiResponseCache.get(cacheKey);
+    if (hit && Date.now() - hit.fetchedAt < ttlMs) {
+      return hit.value;
+    }
+    const inflight = apiInflight.get(cacheKey);
+    if (inflight) return inflight;
+  }
+  const promise = Promise.resolve()
+    .then(loader)
+    .then((value) => {
+      apiResponseCache.set(cacheKey, { fetchedAt: Date.now(), value });
+      return value;
+    })
+    .finally(() => {
+      if (apiInflight.get(cacheKey) === promise) {
+        apiInflight.delete(cacheKey);
+      }
+    });
+  apiInflight.set(cacheKey, promise);
+  return promise;
+}
+
+function readLocalScanDiskCache(cacheKey) {
+  try {
+    if (!fs.existsSync(LOCAL_SCAN_CACHE_FILE)) return null;
+    const raw = JSON.parse(fs.readFileSync(LOCAL_SCAN_CACHE_FILE, 'utf8'));
+    const entry = raw?.entries?.[cacheKey];
+    if (!entry || !Array.isArray(entry.data?.repos)) return null;
+    if (Date.now() - Number(entry.fetchedAt || 0) > LOCAL_SCAN_DISK_TTL_MS) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalScanDiskCache(cacheKey, data) {
+  try {
+    let raw = { version: 1, entries: {} };
+    if (fs.existsSync(LOCAL_SCAN_CACHE_FILE)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(LOCAL_SCAN_CACHE_FILE, 'utf8'));
+        if (parsed && typeof parsed.entries === 'object') raw = parsed;
+      } catch {
+        // Reset corrupt cache file
+      }
+    }
+    raw.entries[cacheKey] = { fetchedAt: Date.now(), data };
+    // Keep at most 6 recent cache keys
+    const keys = Object.keys(raw.entries);
+    if (keys.length > 6) {
+      keys
+        .sort((a, b) => (raw.entries[b]?.fetchedAt || 0) - (raw.entries[a]?.fetchedAt || 0))
+        .slice(6)
+        .forEach((k) => delete raw.entries[k]);
+    }
+    fs.writeFileSync(LOCAL_SCAN_CACHE_FILE, JSON.stringify(raw), 'utf8');
+  } catch {
+    // Non-fatal disk cache write failure
+  }
+}
 
 const SCAN_SKIP_DIRS = new Set([
   'node_modules',
@@ -450,35 +523,14 @@ function readGitConfigCodeupInfo(repoDir) {
 }
 
 /**
- * Fast local filesystem scan across active workspaces, cloneDir, user home,
- * and local drives to detect already-cloned Yunxiao Codeup repositories.
+ * Fast async non-blocking local filesystem scan across active workspaces,
+ * cloneDir, user home, and local drives to detect already-cloned Codeup repos.
+ * Uses memory + disk snapshot caching so cold starts return in <2ms without
+ * stalling the Sidecar HTTP event loop.
  */
-export function scanLocalCodeupRepos({
-  orgId = '',
-  pluginRoot = '',
-  workspacePaths = [],
-  forceRefresh = false,
-} = {}) {
-  const cfg = getSafeConfigStatus(pluginRoot);
-  const cloneDir = path.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
-  const normWorkspaces = (Array.isArray(workspacePaths) ? workspacePaths : [])
-    .map((p) => {
-      try {
-        return path.resolve(expandHomePath(p));
-      } catch {
-        return '';
-      }
-    })
-    .filter(Boolean);
-
-  const cacheKey = `${orgId || '*'}::${cloneDir}::${normWorkspaces.join('|')}`;
-  const cached = localCodeupScanCache.get(cacheKey);
-  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < LOCAL_SCAN_TTL_MS) {
-    return cached.data;
-  }
-
+async function performAsyncLocalCodeupScan({ orgId, cloneDir, normWorkspaces }) {
   const startedAt = Date.now();
-  const TIME_BUDGET_MS = 3000;
+  const TIME_BUDGET_MS = 3500;
   const MAX_DIRS_VISITED = 10000;
   const isWin = process.platform === 'win32';
   const normKey = (p) => (isWin ? path.resolve(p).toLowerCase() : path.resolve(p));
@@ -503,20 +555,14 @@ export function scanLocalCodeupRepos({
     }
   };
 
-  // Priority 1: Active workspaces + their parent dirs
   for (const wp of normWorkspaces) {
     enqueueRoot(wp, 1);
     const parent = path.dirname(wp);
     if (parent && parent !== wp) enqueueRoot(parent, 1);
   }
-  // Priority 2: Configured cloneDir
   enqueueRoot(cloneDir, 3);
+  enqueueRoot(os.homedir(), 3);
 
-  // Priority 3: User home directory (depth 3)
-  const homeDir = os.homedir();
-  enqueueRoot(homeDir, 3);
-
-  // Priority 4: All local fixed drives on Windows (D:\, E:\, F:\... depth 4; C:\ depth 3 skipping Users/Windows)
   if (isWin) {
     for (let code = 67; code <= 90; code += 1) {
       const driveRoot = `${String.fromCharCode(code)}:\\`;
@@ -531,64 +577,129 @@ export function scanLocalCodeupRepos({
   let scannedDirs = 0;
   let truncated = false;
   let headIdx = 0;
+  const BATCH_SIZE = 24;
 
   while (headIdx < queue.length) {
     if (scannedDirs >= MAX_DIRS_VISITED || Date.now() - startedAt > TIME_BUDGET_MS) {
       truncated = true;
       break;
     }
-    const { dir, depth, maxDepth } = queue[headIdx++];
-    scannedDirs += 1;
 
-    // Fast check if this directory itself is a Git repo
-    const dotGit = path.join(dir, '.git');
-    if (fs.existsSync(dotGit)) {
-      const info = readGitConfigCodeupInfo(dir);
-      if (info && (!orgId || !info.orgId || info.orgId === orgId)) {
-        const key = normKey(info.path);
-        if (!foundByPath.has(key)) {
-          foundByPath.set(key, info);
+    const batch = [];
+    while (headIdx < queue.length && batch.length < BATCH_SIZE && scannedDirs + batch.length < MAX_DIRS_VISITED) {
+      batch.push(queue[headIdx++]);
+    }
+    scannedDirs += batch.length;
+
+    await Promise.all(
+      batch.map(async ({ dir, depth, maxDepth }) => {
+        let entries;
+        try {
+          entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        } catch {
+          return;
         }
-      }
-      // Stop descending inside a Git repository
-      continue;
-    }
 
-    if (depth >= maxDepth) continue;
+        const hasDotGit = entries.some((ent) => ent.name === '.git');
+        if (hasDotGit) {
+          const info = readGitConfigCodeupInfo(dir);
+          if (info && (!orgId || !info.orgId || info.orgId === orgId)) {
+            const key = normKey(info.path);
+            if (!foundByPath.has(key)) {
+              foundByPath.set(key, info);
+            }
+          }
+          return;
+        }
 
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
+        if (depth >= maxDepth) return;
 
-    const isCDriveRoot = isWin && /^[cC]:\\?$/.test(dir);
-    for (const ent of entries) {
-      if (!ent.isDirectory()) continue;
-      const name = ent.name;
-      if (!name) continue;
-      const low = name.toLowerCase();
-      if (name.startsWith('.')) continue; // .gemini/antigravity/scratch is already explicitly enqueued
-      if (SCAN_SKIP_DIRS.has(low)) continue;
-      if (isCDriveRoot && low === 'users') continue; // homedir already enqueued at higher priority
+        const isCDriveRoot = isWin && /^[cC]:\\?$/.test(dir);
+        for (const ent of entries) {
+          if (!ent.isDirectory()) continue;
+          const name = ent.name;
+          if (!name || name.startsWith('.')) continue;
+          const low = name.toLowerCase();
+          if (SCAN_SKIP_DIRS.has(low)) continue;
+          if (isCDriveRoot && low === 'users') continue;
 
-      const childPath = path.join(dir, name);
-      const childKey = normKey(childPath);
-      if (visited.has(childKey)) continue;
-      visited.add(childKey);
-      queue.push({ dir: childPath, depth: depth + 1, maxDepth });
-    }
+          const childPath = path.join(dir, name);
+          const childKey = normKey(childPath);
+          if (visited.has(childKey)) continue;
+          visited.add(childKey);
+          queue.push({ dir: childPath, depth: depth + 1, maxDepth });
+        }
+      })
+    );
   }
 
-  const data = {
+  return {
     repos: [...foundByPath.values()],
     scannedDirs,
     elapsedMs: Date.now() - startedAt,
     truncated,
   };
-  localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data });
-  return data;
+}
+
+export async function scanLocalCodeupRepos({
+  orgId = '',
+  pluginRoot = '',
+  workspacePaths = [],
+  forceRefresh = false,
+} = {}) {
+  const cfg = getSafeConfigStatus(pluginRoot);
+  const cloneDir = path.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
+  const normWorkspaces = (Array.isArray(workspacePaths) ? workspacePaths : [])
+    .map((p) => {
+      try {
+        return path.resolve(expandHomePath(p));
+      } catch {
+        return '';
+      }
+    })
+    .filter(Boolean);
+
+  const cacheKey = `${orgId || '*'}::${cloneDir}::${normWorkspaces.join('|')}`;
+  if (!forceRefresh) {
+    const cached = localCodeupScanCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < LOCAL_SCAN_TTL_MS) {
+      return cached.data;
+    }
+    const diskEntry = readLocalScanDiskCache(cacheKey);
+    if (diskEntry) {
+      localCodeupScanCache.set(cacheKey, diskEntry);
+      // Stale-while-revalidate in background if older than 2 min
+      if (Date.now() - diskEntry.fetchedAt > LOCAL_SCAN_TTL_MS) {
+        void performAsyncLocalCodeupScan({ orgId, cloneDir, normWorkspaces })
+          .then((fresh) => {
+            localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data: fresh });
+            writeLocalScanDiskCache(cacheKey, fresh);
+          })
+          .catch(() => {});
+      }
+      return { ...diskEntry.data, fromCache: true };
+    }
+  }
+
+  const inflightKey = `local-scan::${cacheKey}`;
+  const existingInflight = apiInflight.get(inflightKey);
+  if (!forceRefresh && existingInflight) {
+    return existingInflight;
+  }
+
+  const runPromise = performAsyncLocalCodeupScan({ orgId, cloneDir, normWorkspaces })
+    .then((data) => {
+      localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data });
+      writeLocalScanDiskCache(cacheKey, data);
+      return data;
+    })
+    .finally(() => {
+      if (apiInflight.get(inflightKey) === runPromise) {
+        apiInflight.delete(inflightKey);
+      }
+    });
+  apiInflight.set(inflightKey, runPromise);
+  return runPromise;
 }
 
 export function openLocalDirectory(dirPath) {
@@ -1352,33 +1463,48 @@ export class YunxiaoApiClient {
     return unwrapArray(raw).map(normalizeOrganization).filter((o) => o.id);
   }
 
-  async verifyConnection() {
-    const [user, organizations] = await Promise.all([
-      this.getCurrentUser(),
-      this.listOrganizations(),
-    ]);
-    return { user, organizations };
+  async verifyConnection({ forceRefresh = false } = {}) {
+    const tokenKey = String(this.token || '').slice(-6);
+    const cacheKey = `verify::${this.apiBase}::${tokenKey}`;
+    return cachedApiCall(
+      cacheKey,
+      5 * 60_000,
+      async () => {
+        const [user, organizations] = await Promise.all([
+          this.getCurrentUser(),
+          this.listOrganizations(),
+        ]);
+        return { user, organizations };
+      },
+      { forceRefresh }
+    );
   }
 
-  async listRepositoriesPaged({ orgId, search = '', page = 1, perPage = 20 }) {
+  async listRepositoriesPaged({ orgId, search = '', page = 1, perPage = 20, forceRefresh = false }) {
     if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
-    const { data, headers } = await this.requestWithMeta(
-      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories`,
-      {
-        query: {
-          page,
-          perPage,
-          search,
-          orderBy: 'last_activity_at',
-          sort: 'desc',
-        },
-      }
-    );
-    const items = unwrapArray(data).map(normalizeRepository);
-    return {
-      items,
-      pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+    const loader = async () => {
+      const { data, headers } = await this.requestWithMeta(
+        `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories`,
+        {
+          query: {
+            page,
+            perPage,
+            search,
+            orderBy: 'last_activity_at',
+            sort: 'desc',
+          },
+        }
+      );
+      const items = unwrapArray(data).map(normalizeRepository);
+      return {
+        items,
+        pagination: parsePaginationHeaders(headers, page, perPage, items.length),
+      };
     };
+    if (search) return loader();
+    const tokenKey = String(this.token || '').slice(-6);
+    const cacheKey = `repos::${tokenKey}::${orgId}::${page}::${perPage}`;
+    return cachedApiCall(cacheKey, 60_000, loader, { forceRefresh });
   }
 
   async listRepositories(args) {
@@ -1864,19 +1990,25 @@ export class YunxiaoApiClient {
 
   // ==================== Projex (Requirements & Tasks) ====================
 
-  async listProjects({ orgId, search = '', page = 1, perPage = 30 }) {
+  async listProjects({ orgId, search = '', page = 1, perPage = 30, forceRefresh = false }) {
     if (!orgId) throw new Error('缺少组织 ID（organizationId）。');
-    const body = { page, perPage };
-    if (search) {
-      body.conditions = JSON.stringify({
-        conditionGroups: [[{ fieldIdentifier: 'name', operator: 'CONTAINS', value: [search], className: 'string', format: 'input' }]],
-      });
-    }
-    const raw = await this.request(
-      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects:search`,
-      { method: 'POST', body }
-    );
-    return unwrapArray(raw).map(normalizeProject).filter((p) => p.id);
+    const loader = async () => {
+      const body = { page, perPage };
+      if (search) {
+        body.conditions = JSON.stringify({
+          conditionGroups: [[{ fieldIdentifier: 'name', operator: 'CONTAINS', value: [search], className: 'string', format: 'input' }]],
+        });
+      }
+      const raw = await this.request(
+        `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects:search`,
+        { method: 'POST', body }
+      );
+      return unwrapArray(raw).map(normalizeProject).filter((p) => p.id);
+    };
+    if (search) return loader();
+    const tokenKey = String(this.token || '').slice(-6);
+    const cacheKey = `projects::${tokenKey}::${orgId}::${page}::${perPage}`;
+    return cachedApiCall(cacheKey, 3 * 60_000, loader, { forceRefresh });
   }
 
   async listWorkitemsPaged({

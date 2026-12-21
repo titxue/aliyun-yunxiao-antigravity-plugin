@@ -119,10 +119,35 @@ function getMineRepositoriesAll() {
   });
 }
 
+export function canFilterReposLocally() {
+  return (
+    state.allRepositories.length > 0 &&
+    (state.allRepoTotal <= 0 || state.allRepositories.length >= state.allRepoTotal)
+  );
+}
+
+function getAllRepositoriesFilteredLocally() {
+  const q = state.repoSearch.trim().toLowerCase();
+  if (!q) return state.allRepositories;
+  return state.allRepositories.filter((repo) => {
+    const cleanPath = stripOrgPrefix(repo.pathWithNamespace || repo.name, state.selectedOrgId).toLowerCase();
+    const localInfo = findLocalCloneForRepo(repo);
+    return (
+      cleanPath.includes(q) ||
+      String(repo.name || '').toLowerCase().includes(q) ||
+      String(localInfo?.path || '').toLowerCase().includes(q)
+    );
+  });
+}
+
 function getVisibleRepositoriesPage() {
-  if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
+  if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local' || canFilterReposLocally()) {
     const allFiltered =
-      state.repoScopeFilter === 'local' ? getLocalRepositoriesAll() : getMineRepositoriesAll();
+      state.repoScopeFilter === 'local'
+        ? getLocalRepositoriesAll()
+        : state.repoScopeFilter === 'mine'
+          ? getMineRepositoriesAll()
+          : getAllRepositoriesFilteredLocally();
     const perPage = state.repoPerPage;
     const totalPages = Math.max(1, Math.ceil(allFiltered.length / perPage));
     const page = Math.min(Math.max(1, state.repoPage), totalPages);
@@ -265,7 +290,7 @@ export function renderRepoList() {
   actions.updateMetrics();
 
   const onRepoPageChange = (targetPage) => {
-    if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
+    if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local' || canFilterReposLocally()) {
       state.repoPage = targetPage;
       renderRepoList();
     } else {

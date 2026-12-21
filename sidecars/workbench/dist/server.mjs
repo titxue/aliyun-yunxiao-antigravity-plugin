@@ -22082,7 +22082,62 @@ async function cloneOrPullRepository({
   };
 }
 var localCodeupScanCache = /* @__PURE__ */ new Map();
-var LOCAL_SCAN_TTL_MS = 6e4;
+var LOCAL_SCAN_TTL_MS = 12e4;
+var LOCAL_SCAN_DISK_TTL_MS = 10 * 6e4;
+var LOCAL_SCAN_CACHE_FILE = path2.join(os2.homedir(), ".yunxiao-local-repos-cache.json");
+var apiResponseCache = /* @__PURE__ */ new Map();
+var apiInflight = /* @__PURE__ */ new Map();
+async function cachedApiCall(cacheKey, ttlMs, loader, { forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const hit = apiResponseCache.get(cacheKey);
+    if (hit && Date.now() - hit.fetchedAt < ttlMs) {
+      return hit.value;
+    }
+    const inflight = apiInflight.get(cacheKey);
+    if (inflight) return inflight;
+  }
+  const promise = Promise.resolve().then(loader).then((value) => {
+    apiResponseCache.set(cacheKey, { fetchedAt: Date.now(), value });
+    return value;
+  }).finally(() => {
+    if (apiInflight.get(cacheKey) === promise) {
+      apiInflight.delete(cacheKey);
+    }
+  });
+  apiInflight.set(cacheKey, promise);
+  return promise;
+}
+function readLocalScanDiskCache(cacheKey) {
+  try {
+    if (!fs2.existsSync(LOCAL_SCAN_CACHE_FILE)) return null;
+    const raw = JSON.parse(fs2.readFileSync(LOCAL_SCAN_CACHE_FILE, "utf8"));
+    const entry = raw?.entries?.[cacheKey];
+    if (!entry || !Array.isArray(entry.data?.repos)) return null;
+    if (Date.now() - Number(entry.fetchedAt || 0) > LOCAL_SCAN_DISK_TTL_MS) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+function writeLocalScanDiskCache(cacheKey, data) {
+  try {
+    let raw = { version: 1, entries: {} };
+    if (fs2.existsSync(LOCAL_SCAN_CACHE_FILE)) {
+      try {
+        const parsed = JSON.parse(fs2.readFileSync(LOCAL_SCAN_CACHE_FILE, "utf8"));
+        if (parsed && typeof parsed.entries === "object") raw = parsed;
+      } catch {
+      }
+    }
+    raw.entries[cacheKey] = { fetchedAt: Date.now(), data };
+    const keys = Object.keys(raw.entries);
+    if (keys.length > 6) {
+      keys.sort((a, b) => (raw.entries[b]?.fetchedAt || 0) - (raw.entries[a]?.fetchedAt || 0)).slice(6).forEach((k) => delete raw.entries[k]);
+    }
+    fs2.writeFileSync(LOCAL_SCAN_CACHE_FILE, JSON.stringify(raw), "utf8");
+  } catch {
+  }
+}
 var SCAN_SKIP_DIRS = /* @__PURE__ */ new Set([
   "node_modules",
   "vendor",
@@ -22211,28 +22266,9 @@ function readGitConfigCodeupInfo(repoDir) {
     return null;
   }
 }
-function scanLocalCodeupRepos({
-  orgId = "",
-  pluginRoot = "",
-  workspacePaths = [],
-  forceRefresh = false
-} = {}) {
-  const cfg = getSafeConfigStatus(pluginRoot);
-  const cloneDir = path2.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
-  const normWorkspaces = (Array.isArray(workspacePaths) ? workspacePaths : []).map((p) => {
-    try {
-      return path2.resolve(expandHomePath(p));
-    } catch {
-      return "";
-    }
-  }).filter(Boolean);
-  const cacheKey = `${orgId || "*"}::${cloneDir}::${normWorkspaces.join("|")}`;
-  const cached2 = localCodeupScanCache.get(cacheKey);
-  if (!forceRefresh && cached2 && Date.now() - cached2.fetchedAt < LOCAL_SCAN_TTL_MS) {
-    return cached2.data;
-  }
+async function performAsyncLocalCodeupScan({ orgId, cloneDir, normWorkspaces }) {
   const startedAt = Date.now();
-  const TIME_BUDGET_MS = 3e3;
+  const TIME_BUDGET_MS = 3500;
   const MAX_DIRS_VISITED = 1e4;
   const isWin = process.platform === "win32";
   const normKey = (p) => isWin ? path2.resolve(p).toLowerCase() : path2.resolve(p);
@@ -22259,8 +22295,7 @@ function scanLocalCodeupRepos({
     if (parent && parent !== wp) enqueueRoot(parent, 1);
   }
   enqueueRoot(cloneDir, 3);
-  const homeDir = os2.homedir();
-  enqueueRoot(homeDir, 3);
+  enqueueRoot(os2.homedir(), 3);
   if (isWin) {
     for (let code = 67; code <= 90; code += 1) {
       const driveRoot = `${String.fromCharCode(code)}:\\`;
@@ -22274,55 +22309,111 @@ function scanLocalCodeupRepos({
   let scannedDirs = 0;
   let truncated = false;
   let headIdx = 0;
+  const BATCH_SIZE = 24;
   while (headIdx < queue.length) {
     if (scannedDirs >= MAX_DIRS_VISITED || Date.now() - startedAt > TIME_BUDGET_MS) {
       truncated = true;
       break;
     }
-    const { dir, depth, maxDepth } = queue[headIdx++];
-    scannedDirs += 1;
-    const dotGit = path2.join(dir, ".git");
-    if (fs2.existsSync(dotGit)) {
-      const info = readGitConfigCodeupInfo(dir);
-      if (info && (!orgId || !info.orgId || info.orgId === orgId)) {
-        const key = normKey(info.path);
-        if (!foundByPath.has(key)) {
-          foundByPath.set(key, info);
+    const batch = [];
+    while (headIdx < queue.length && batch.length < BATCH_SIZE && scannedDirs + batch.length < MAX_DIRS_VISITED) {
+      batch.push(queue[headIdx++]);
+    }
+    scannedDirs += batch.length;
+    await Promise.all(
+      batch.map(async ({ dir, depth, maxDepth }) => {
+        let entries;
+        try {
+          entries = await fs2.promises.readdir(dir, { withFileTypes: true });
+        } catch {
+          return;
         }
-      }
-      continue;
-    }
-    if (depth >= maxDepth) continue;
-    let entries;
-    try {
-      entries = fs2.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    const isCDriveRoot = isWin && /^[cC]:\\?$/.test(dir);
-    for (const ent of entries) {
-      if (!ent.isDirectory()) continue;
-      const name = ent.name;
-      if (!name) continue;
-      const low = name.toLowerCase();
-      if (name.startsWith(".")) continue;
-      if (SCAN_SKIP_DIRS.has(low)) continue;
-      if (isCDriveRoot && low === "users") continue;
-      const childPath = path2.join(dir, name);
-      const childKey = normKey(childPath);
-      if (visited.has(childKey)) continue;
-      visited.add(childKey);
-      queue.push({ dir: childPath, depth: depth + 1, maxDepth });
-    }
+        const hasDotGit = entries.some((ent) => ent.name === ".git");
+        if (hasDotGit) {
+          const info = readGitConfigCodeupInfo(dir);
+          if (info && (!orgId || !info.orgId || info.orgId === orgId)) {
+            const key = normKey(info.path);
+            if (!foundByPath.has(key)) {
+              foundByPath.set(key, info);
+            }
+          }
+          return;
+        }
+        if (depth >= maxDepth) return;
+        const isCDriveRoot = isWin && /^[cC]:\\?$/.test(dir);
+        for (const ent of entries) {
+          if (!ent.isDirectory()) continue;
+          const name = ent.name;
+          if (!name || name.startsWith(".")) continue;
+          const low = name.toLowerCase();
+          if (SCAN_SKIP_DIRS.has(low)) continue;
+          if (isCDriveRoot && low === "users") continue;
+          const childPath = path2.join(dir, name);
+          const childKey = normKey(childPath);
+          if (visited.has(childKey)) continue;
+          visited.add(childKey);
+          queue.push({ dir: childPath, depth: depth + 1, maxDepth });
+        }
+      })
+    );
   }
-  const data = {
+  return {
     repos: [...foundByPath.values()],
     scannedDirs,
     elapsedMs: Date.now() - startedAt,
     truncated
   };
-  localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data });
-  return data;
+}
+async function scanLocalCodeupRepos({
+  orgId = "",
+  pluginRoot = "",
+  workspacePaths = [],
+  forceRefresh = false
+} = {}) {
+  const cfg = getSafeConfigStatus(pluginRoot);
+  const cloneDir = path2.resolve(expandHomePath(cfg.cloneDir || getDefaultCloneDir()));
+  const normWorkspaces = (Array.isArray(workspacePaths) ? workspacePaths : []).map((p) => {
+    try {
+      return path2.resolve(expandHomePath(p));
+    } catch {
+      return "";
+    }
+  }).filter(Boolean);
+  const cacheKey = `${orgId || "*"}::${cloneDir}::${normWorkspaces.join("|")}`;
+  if (!forceRefresh) {
+    const cached2 = localCodeupScanCache.get(cacheKey);
+    if (cached2 && Date.now() - cached2.fetchedAt < LOCAL_SCAN_TTL_MS) {
+      return cached2.data;
+    }
+    const diskEntry = readLocalScanDiskCache(cacheKey);
+    if (diskEntry) {
+      localCodeupScanCache.set(cacheKey, diskEntry);
+      if (Date.now() - diskEntry.fetchedAt > LOCAL_SCAN_TTL_MS) {
+        void performAsyncLocalCodeupScan({ orgId, cloneDir, normWorkspaces }).then((fresh) => {
+          localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data: fresh });
+          writeLocalScanDiskCache(cacheKey, fresh);
+        }).catch(() => {
+        });
+      }
+      return { ...diskEntry.data, fromCache: true };
+    }
+  }
+  const inflightKey = `local-scan::${cacheKey}`;
+  const existingInflight = apiInflight.get(inflightKey);
+  if (!forceRefresh && existingInflight) {
+    return existingInflight;
+  }
+  const runPromise = performAsyncLocalCodeupScan({ orgId, cloneDir, normWorkspaces }).then((data) => {
+    localCodeupScanCache.set(cacheKey, { fetchedAt: Date.now(), data });
+    writeLocalScanDiskCache(cacheKey, data);
+    return data;
+  }).finally(() => {
+    if (apiInflight.get(inflightKey) === runPromise) {
+      apiInflight.delete(inflightKey);
+    }
+  });
+  apiInflight.set(inflightKey, runPromise);
+  return runPromise;
 }
 function openLocalDirectory(dirPath) {
   const resolved = path2.resolve(expandHomePath(dirPath));
@@ -22937,32 +23028,47 @@ var YunxiaoApiClient = class {
     const raw = await this.request("/oapi/v1/platform/organizations");
     return unwrapArray(raw).map(normalizeOrganization).filter((o) => o.id);
   }
-  async verifyConnection() {
-    const [user, organizations] = await Promise.all([
-      this.getCurrentUser(),
-      this.listOrganizations()
-    ]);
-    return { user, organizations };
-  }
-  async listRepositoriesPaged({ orgId, search = "", page = 1, perPage = 20 }) {
-    if (!orgId) throw new Error("\u7F3A\u5C11\u7EC4\u7EC7 ID\uFF08organizationId\uFF09\u3002");
-    const { data, headers } = await this.requestWithMeta(
-      `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories`,
-      {
-        query: {
-          page,
-          perPage,
-          search,
-          orderBy: "last_activity_at",
-          sort: "desc"
-        }
-      }
+  async verifyConnection({ forceRefresh = false } = {}) {
+    const tokenKey = String(this.token || "").slice(-6);
+    const cacheKey = `verify::${this.apiBase}::${tokenKey}`;
+    return cachedApiCall(
+      cacheKey,
+      5 * 6e4,
+      async () => {
+        const [user, organizations] = await Promise.all([
+          this.getCurrentUser(),
+          this.listOrganizations()
+        ]);
+        return { user, organizations };
+      },
+      { forceRefresh }
     );
-    const items = unwrapArray(data).map(normalizeRepository);
-    return {
-      items,
-      pagination: parsePaginationHeaders(headers, page, perPage, items.length)
+  }
+  async listRepositoriesPaged({ orgId, search = "", page = 1, perPage = 20, forceRefresh = false }) {
+    if (!orgId) throw new Error("\u7F3A\u5C11\u7EC4\u7EC7 ID\uFF08organizationId\uFF09\u3002");
+    const loader = async () => {
+      const { data, headers } = await this.requestWithMeta(
+        `/oapi/v1/codeup/organizations/${encodeURIComponent(orgId)}/repositories`,
+        {
+          query: {
+            page,
+            perPage,
+            search,
+            orderBy: "last_activity_at",
+            sort: "desc"
+          }
+        }
+      );
+      const items = unwrapArray(data).map(normalizeRepository);
+      return {
+        items,
+        pagination: parsePaginationHeaders(headers, page, perPage, items.length)
+      };
     };
+    if (search) return loader();
+    const tokenKey = String(this.token || "").slice(-6);
+    const cacheKey = `repos::${tokenKey}::${orgId}::${page}::${perPage}`;
+    return cachedApiCall(cacheKey, 6e4, loader, { forceRefresh });
   }
   async listRepositories(args) {
     const { items } = await this.listRepositoriesPaged(args);
@@ -23393,19 +23499,25 @@ var YunxiaoApiClient = class {
     return normalizeChangeRequest(raw?.result || raw, orgId);
   }
   // ==================== Projex (Requirements & Tasks) ====================
-  async listProjects({ orgId, search = "", page = 1, perPage = 30 }) {
+  async listProjects({ orgId, search = "", page = 1, perPage = 30, forceRefresh = false }) {
     if (!orgId) throw new Error("\u7F3A\u5C11\u7EC4\u7EC7 ID\uFF08organizationId\uFF09\u3002");
-    const body = { page, perPage };
-    if (search) {
-      body.conditions = JSON.stringify({
-        conditionGroups: [[{ fieldIdentifier: "name", operator: "CONTAINS", value: [search], className: "string", format: "input" }]]
-      });
-    }
-    const raw = await this.request(
-      `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects:search`,
-      { method: "POST", body }
-    );
-    return unwrapArray(raw).map(normalizeProject).filter((p) => p.id);
+    const loader = async () => {
+      const body = { page, perPage };
+      if (search) {
+        body.conditions = JSON.stringify({
+          conditionGroups: [[{ fieldIdentifier: "name", operator: "CONTAINS", value: [search], className: "string", format: "input" }]]
+        });
+      }
+      const raw = await this.request(
+        `/oapi/v1/projex/organizations/${encodeURIComponent(orgId)}/projects:search`,
+        { method: "POST", body }
+      );
+      return unwrapArray(raw).map(normalizeProject).filter((p) => p.id);
+    };
+    if (search) return loader();
+    const tokenKey = String(this.token || "").slice(-6);
+    const cacheKey = `projects::${tokenKey}::${orgId}::${page}::${perPage}`;
+    return cachedApiCall(cacheKey, 3 * 6e4, loader, { forceRefresh });
   }
   async listWorkitemsPaged({
     orgId,
@@ -24538,7 +24650,7 @@ function createWorkbenchServer() {
           }
           return u;
         }).filter(Boolean) : [];
-        const result = scanLocalCodeupRepos({
+        const result = await scanLocalCodeupRepos({
           orgId: args.orgId || "",
           pluginRoot,
           workspacePaths,

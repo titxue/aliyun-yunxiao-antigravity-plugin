@@ -41,6 +41,7 @@ import {
   updateDailyTabBadge,
 } from './views/daily.js';
 import {
+  canFilterReposLocally,
   ensureMyRelatedReposLoaded,
   loadAllRepositoriesForDropdowns,
   loadBranches,
@@ -297,7 +298,7 @@ function bindEvents() {
     try {
       if (await checkSidecarHotReload()) return;
       const uris = isSidecarRuntime ? await window.sidecar.getWorkspaceUris().catch(() => []) : [];
-      const res = await callTool('yunxiao_app_get_state', { workspaceUris: uris });
+      const res = await callTool('yunxiao_app_get_state', { workspaceUris: uris, forceRefresh: true });
       if (res?.uiVersion && state.bootUiVersion && res.uiVersion !== state.bootUiVersion) {
         window.location.reload();
         return;
@@ -357,6 +358,8 @@ function bindEvents() {
         ]);
         state.loading.repos = false;
         renderRepoList();
+      } else if (canFilterReposLocally()) {
+        renderRepoList();
       } else {
         await loadRepositories(1);
       }
@@ -379,14 +382,16 @@ function bindEvents() {
   $('repo-search').addEventListener('input', (e) => {
     state.repoSearch = e.target.value.trim();
     clearTimeout(repoSearchTimer);
+    const isLocalFilter =
+      state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local' || canFilterReposLocally();
     repoSearchTimer = setTimeout(() => {
-      if (state.repoScopeFilter === 'mine' || state.repoScopeFilter === 'local') {
+      if (isLocalFilter) {
         state.repoPage = 1;
         renderRepoList();
       } else {
         loadRepositories(1);
       }
-    }, 300);
+    }, isLocalFilter ? 80 : 300);
   });
 
   $('btn-save-clone-dir')?.addEventListener('click', async (e) => {
