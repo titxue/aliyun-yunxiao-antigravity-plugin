@@ -94,6 +94,8 @@ export const state = {
   dailyFillAllArmed: false,
   dailyIgnoredDates: new Set(),
   dailyBusy: false,
+  dailyAiPending: new Map(), // Map<isoDate, { date, startedAt, mode, prevUpdatedAt, stats }>
+  dailyAiNotice: null, // { type: 'done' | 'timeout', date, message, task }
   bootUiVersion: '',
   capabilities: {},
   loading: { mrs: false, mrGroups: false, repos: false, branches: false, diffs: false, projects: false, workitems: false, daily: false },

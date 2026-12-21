@@ -258,6 +258,7 @@ export function updateDailyTabBadge() {
 
 export function renderDailyView() {
   updateDailyTabBadge();
+  renderDailyAiBanner();
   const missingEl = $('daily-missing-list');
   const writtenEl = $('daily-written-list');
   const ignoredBar = $('daily-ignored-bar');
@@ -317,10 +318,15 @@ export function renderDailyView() {
   $('daily-metric-done').textContent = String(stats.writtenInRange.length);
 
   // Update primary Today buttons
+  const todayAiJob = state.dailyAiPending.get(stats.todayIso);
   if (aiTodayBtn) {
     aiTodayBtn.hidden = !canMessage;
-    aiTodayBtn.disabled = state.dailyBusy || !state.dailyProjectId;
-    aiTodayBtn.textContent = stats.todayTask ? 'AI 补写今日正文' : 'AI 写今日日报';
+    aiTodayBtn.disabled = state.dailyBusy || !state.dailyProjectId || Boolean(todayAiJob);
+    aiTodayBtn.textContent = todayAiJob
+      ? 'AI 撰写中...'
+      : stats.todayTask
+        ? 'AI 补写今日正文'
+        : 'AI 写今日日报';
   }
   if (stats.todayTask) {
     todayBtn.textContent = '今日已写 ✓';
@@ -328,7 +334,7 @@ export function renderDailyView() {
     todayBtn.classList.remove('pt-btn-primary');
   } else {
     todayBtn.textContent = canMessage ? '快速写今日' : '一键写今日日报';
-    todayBtn.disabled = state.dailyBusy || !state.dailyProjectId;
+    todayBtn.disabled = state.dailyBusy || !state.dailyProjectId || Boolean(todayAiJob);
     todayBtn.classList.toggle('pt-btn-primary', !canMessage);
   }
 
@@ -377,6 +383,7 @@ export function renderDailyView() {
       .map((iso) => {
         const isToday = iso === stats.todayIso;
         const isMakeup = CN_MAKEUP_WORKDAYS.has(iso);
+        const aiJob = state.dailyAiPending.get(iso);
         return `
           <div class="pt-list-row">
             <div class="pt-row-left">
@@ -386,16 +393,17 @@ export function renderDailyView() {
                   <span class="pt-chip-tag" style="margin-left:6px;">${escapeHtml(getWeekdayLabel(iso))}</span>
                   ${isToday ? '<span class="pt-pill pt-pill-warn" style="margin-left:4px;">今天</span>' : ''}
                   ${isMakeup ? '<span class="pt-chip-tag" style="margin-left:4px;">调休补班</span>' : ''}
+                  ${aiJob ? '<span class="pt-pill pt-pill-info" style="margin-left:4px;"><span class="pt-ai-inline-status"><span class="pt-pulse-dot"></span><span>AI 撰写中</span></span></span>' : ''}
                 </div>
                 <div class="pt-row-sub">
-                  <span>标题 ${escapeHtml(iso)} · 8h · 优先级 中 · 完成后自动标记已完成</span>
+                  <span>${aiJob ? 'AI 正在新会话中整理并写入云效日报，完成后将自动刷新' : `标题 ${escapeHtml(iso)} · 8h · 优先级 中 · 完成后自动标记已完成`}</span>
                 </div>
               </div>
             </div>
             <div class="pt-row-actions">
-              <button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-daily-ignore="${escapeHtml(iso)}" title="标记为请假/休假，暂不计入空缺">请假</button>
-              ${canMessage ? `<button class="pt-btn pt-btn-sm ${isToday ? 'pt-btn-primary' : 'pt-btn-subtle'}" type="button" data-daily-ai="${escapeHtml(iso)}" ${state.dailyBusy ? 'disabled' : ''} title="自动采集当天 Codeup MR、Git 提交与 Projex 需求任务，由 AI 总结并直接写入云效">AI 写日报</button>` : ''}
-              <button class="pt-btn pt-btn-sm ${!canMessage && isToday ? 'pt-btn-primary' : ''}" type="button" data-daily-write="${escapeHtml(iso)}" ${state.dailyBusy ? 'disabled' : ''}>${isToday ? '快速写' : '快速补写'}</button>
+              <button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-daily-ignore="${escapeHtml(iso)}" title="标记为请假/休假，暂不计入空缺" ${aiJob ? 'disabled' : ''}>请假</button>
+              ${canMessage ? `<button class="pt-btn pt-btn-sm ${isToday ? 'pt-btn-primary' : 'pt-btn-subtle'}" type="button" data-daily-ai="${escapeHtml(iso)}" ${state.dailyBusy || aiJob ? 'disabled' : ''} title="自动采集当天 Codeup MR、Git 提交与 Projex 需求任务，由 AI 总结并直接写入云效">${aiJob ? 'AI 撰写中...' : 'AI 写日报'}</button>` : ''}
+              <button class="pt-btn pt-btn-sm ${!canMessage && isToday ? 'pt-btn-primary' : ''}" type="button" data-daily-write="${escapeHtml(iso)}" ${state.dailyBusy || aiJob ? 'disabled' : ''}>${isToday ? '快速写' : '快速补写'}</button>
             </div>
           </div>
         `;
@@ -479,6 +487,7 @@ export function renderDailyView() {
         const pillCls = wiStatusPillClass(task.statusTone).startsWith('pt-pill')
           ? `pt-pill ${wiStatusPillClass(task.statusTone)}`
           : 'pt-chip-tag';
+        const aiJob = state.dailyAiPending.get(date);
         return `
           <div class="pt-list-row is-clickable" data-daily-open="${idx}">
             <div class="pt-row-left">
@@ -486,6 +495,7 @@ export function renderDailyView() {
               <div class="pt-row-content">
                 <div class="pt-row-title">
                   ${task.serialNumber ? `<span class="pt-id-num">${escapeHtml(task.serialNumber)}</span>` : ''}${escapeHtml(task.subject)}
+                  ${aiJob ? '<span class="pt-pill pt-pill-info" style="margin-left:6px;"><span class="pt-ai-inline-status"><span class="pt-pulse-dot"></span><span>AI 补写中</span></span></span>' : ''}
                 </div>
                 <div class="pt-row-sub">
                   <span class="${pillCls}">${escapeHtml(task.statusName)}</span>
@@ -496,7 +506,7 @@ export function renderDailyView() {
               </div>
             </div>
             <div class="pt-row-actions">
-              ${canMessage ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-daily-ai-written="${idx}" title="采集当天真实工作记录，由 AI 生成/更新这份日报正文">AI 补写</button>` : ''}
+              ${canMessage ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-daily-ai-written="${idx}" ${aiJob ? 'disabled' : ''} title="采集当天真实工作记录，由 AI 生成/更新这份日报正文">${aiJob ? 'AI 补写中...' : 'AI 补写'}</button>` : ''}
               <svg class="pt-row-chevron" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M6 3.5 10.5 8 6 12.5"/>
               </svg>
@@ -620,6 +630,196 @@ export async function loadDailyTasks() {
   }
 }
 
+let dailyAiPollTimer = null;
+let dailyAiTickTimer = null;
+
+function stopDailyAiTimersIfIdle() {
+  if (state.dailyAiPending.size === 0) {
+    if (dailyAiPollTimer) {
+      clearInterval(dailyAiPollTimer);
+      dailyAiPollTimer = null;
+    }
+    if (dailyAiTickTimer) {
+      clearInterval(dailyAiTickTimer);
+      dailyAiTickTimer = null;
+    }
+  }
+}
+
+function formatElapsedSec(startedAt) {
+  const sec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+  if (sec < 60) return `${sec}s`;
+  return `${Math.floor(sec / 60)}m${sec % 60}s`;
+}
+
+function renderDailyAiBanner() {
+  const bar = $('daily-ai-banner');
+  if (!bar) return;
+
+  const jobs = [...state.dailyAiPending.values()];
+  if (jobs.length > 0) {
+    const first = jobs[0];
+    const extraCount = jobs.length > 1 ? ` 等 ${jobs.length} 天` : '';
+    const st = first.stats || {};
+    const statParts = [];
+    if (st.mrCount > 0) statParts.push(`${st.mrCount} 条 MR`);
+    if (st.commitCount > 0) statParts.push(`${st.commitCount} 条提交`);
+    if (st.workitemCount > 0) statParts.push(`${st.workitemCount} 项需求/任务`);
+    const statText = statParts.length > 0 ? `（已采集 ${statParts.join(' · ')}）` : '';
+    const actionWord = first.mode === 'update' ? '补写' : '撰写';
+
+    bar.hidden = false;
+    bar.innerHTML = `
+      <div class="pt-ai-inline-status" style="min-width:0;overflow:hidden;">
+        <span class="pt-pulse-dot" aria-hidden="true"></span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          AI 正在新会话中${actionWord} <strong>${escapeHtml(first.date)}</strong>${escapeHtml(extraCount)} 日报${escapeHtml(statText)} · 已等待 <span id="daily-ai-elapsed" style="font-variant-numeric:tabular-nums;">${escapeHtml(formatElapsedSec(first.startedAt))}</span>
+        </span>
+      </div>
+      <div class="pt-toolbar" style="gap:8px;flex:none;">
+        <button id="btn-daily-ai-sync-now" class="pt-link-btn" type="button">立即刷新</button>
+        <button id="btn-daily-ai-dismiss" class="pt-link-btn" type="button" style="color:var(--pt-muted);">收起</button>
+      </div>
+    `;
+    $('btn-daily-ai-sync-now')?.addEventListener('click', () => {
+      void pollPendingAiDailyReports(true);
+    });
+    $('btn-daily-ai-dismiss')?.addEventListener('click', () => {
+      state.dailyAiPending.clear();
+      stopDailyAiTimersIfIdle();
+      renderDailyView();
+    });
+    return;
+  }
+
+  const notice = state.dailyAiNotice;
+  if (notice) {
+    const color = notice.type === 'done' ? 'var(--pt-green)' : 'var(--pt-amber)';
+    bar.hidden = false;
+    bar.innerHTML = `
+      <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+        <span style="color:${color};font-weight:500;">${escapeHtml(notice.message)}</span>
+      </div>
+      <div class="pt-toolbar" style="gap:8px;flex:none;">
+        ${notice.task ? `<button id="btn-daily-ai-open-task" class="pt-link-btn" type="button">查看详情</button>` : ''}
+        <button id="btn-daily-ai-close-notice" class="pt-link-btn" type="button" style="color:var(--pt-muted);">关闭</button>
+      </div>
+    `;
+    $('btn-daily-ai-open-task')?.addEventListener('click', () => {
+      if (notice.task) {
+        actions.setActiveTab('workitems');
+        actions.openWorkitemDrawer(notice.task);
+      }
+    });
+    $('btn-daily-ai-close-notice')?.addEventListener('click', () => {
+      state.dailyAiNotice = null;
+      renderDailyAiBanner();
+    });
+    return;
+  }
+
+  bar.hidden = true;
+}
+
+async function pollPendingAiDailyReports(manual = false) {
+  if (state.dailyAiPending.size === 0) {
+    stopDailyAiTimersIfIdle();
+    return;
+  }
+  if (!state.selectedOrgId || !state.dailyProjectId || !state.user?.id) return;
+
+  const MAX_WAIT_MS = 3 * 60 * 1000;
+  let anyChanged = false;
+
+  for (const [isoDate, job] of [...state.dailyAiPending.entries()]) {
+    if (!manual && Date.now() - job.startedAt > MAX_WAIT_MS) {
+      state.dailyAiPending.delete(isoDate);
+      state.dailyAiNotice = {
+        type: 'timeout',
+        date: isoDate,
+        message: `${isoDate} AI 日报仍在后台处理或尚未写入，可在左侧会话查看进度后点右上角刷新`,
+        task: null,
+      };
+      anyChanged = true;
+      continue;
+    }
+
+    try {
+      const res = await callTool('yunxiao_app_list_workitems', {
+        orgId: state.selectedOrgId,
+        spaceId: state.dailyProjectId,
+        category: 'Task',
+        scope: 'assigned',
+        userId: state.user.id,
+        search: isoDate,
+        page: 1,
+        perPage: 10,
+      });
+      const matched = (res.workitems || []).find(
+        (t) => String(t.subject || '').trim() === isoDate || String(t.planStartDate || '') === isoDate
+      );
+      if (matched) {
+        const isDone =
+          job.mode === 'create' ||
+          (matched.updatedAt && matched.updatedAt !== job.prevUpdatedAt) ||
+          (matched.description && matched.description !== job.prevDesc);
+        if (isDone) {
+          state.dailyAiPending.delete(isoDate);
+          const idx = state.dailyTasks.findIndex((t) => t.id === matched.id);
+          if (idx >= 0) state.dailyTasks[idx] = matched;
+          else state.dailyTasks.unshift(matched);
+          if (state.wiProjectId === state.dailyProjectId && state.wiCategory === 'Task') {
+            const wIdx = state.workitems.findIndex((t) => t.id === matched.id);
+            if (wIdx >= 0) state.workitems[wIdx] = matched;
+            else state.workitems.unshift(matched);
+            actions.renderWorkitemList();
+          }
+          state.dailyAiNotice = {
+            type: 'done',
+            date: isoDate,
+            message:
+              job.mode === 'update'
+                ? `✓ ${isoDate} 日报正文已由 AI 更新到云效（${matched.serialNumber || matched.subject}）`
+                : `✓ ${isoDate} 日报已由 AI 写入云效（${matched.serialNumber || matched.subject}）`,
+            task: matched,
+          };
+          anyChanged = true;
+        }
+      }
+    } catch {
+      // Transient polling error; retry next tick
+    }
+  }
+
+  stopDailyAiTimersIfIdle();
+  if (anyChanged || manual) {
+    renderDailyView();
+  }
+}
+
+function startDailyAiPolling() {
+  if (!dailyAiTickTimer) {
+    dailyAiTickTimer = setInterval(() => {
+      if (state.dailyAiPending.size === 0) {
+        stopDailyAiTimersIfIdle();
+        return;
+      }
+      const first = state.dailyAiPending.values().next().value;
+      const el = $('daily-ai-elapsed');
+      if (el && first) {
+        el.textContent = formatElapsedSec(first.startedAt);
+      }
+    }, 1000);
+  }
+  if (!dailyAiPollTimer) {
+    dailyAiPollTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void pollPendingAiDailyReports(false);
+      }
+    }, 5000);
+  }
+}
+
 function formatDailyEvidenceForPrompt(evidence) {
   const sections = [];
   const mrs = evidence?.mrs || [];
@@ -719,12 +919,18 @@ export async function triggerAiDailyReport(isoDate, triggerBtn = null, { existin
       '3. 写入成功后，在对话中展示完整的日报正文与云效任务链接供我核对。',
     ].join('\n');
 
-    const mode = await startNewAgentConversation(prompt, `云效日报 ${isoDate}`);
-    if (triggerBtn) {
-      triggerBtn.textContent = origText;
-      triggerBtn.disabled = false;
-      flashButtonLabel(triggerBtn, mode === 'new' ? '已开新会话 ✓' : '已交给 AI ✓', 2200);
-    }
+    await startNewAgentConversation(prompt, `云效日报 ${isoDate}`);
+    state.dailyAiNotice = null;
+    state.dailyAiPending.set(isoDate, {
+      date: isoDate,
+      startedAt: Date.now(),
+      mode: existingTask ? 'update' : 'create',
+      prevUpdatedAt: existingTask?.updatedAt || '',
+      prevDesc: existingTask?.description || '',
+      stats: evidence?.stats || {},
+    });
+    startDailyAiPolling();
+    renderDailyView();
   } catch (err) {
     if (triggerBtn) {
       triggerBtn.textContent = origText;

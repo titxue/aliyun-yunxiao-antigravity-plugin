@@ -1941,6 +1941,27 @@ button.pt-pill-info:hover { filter: brightness(1.12); }
   user-select: none;
 }
 
+/* ==================== Live Running Pulse Indicator ==================== */
+@keyframes pt-pulse-ring {
+  0% { transform: scale(0.92); opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--pt-blue) 55%, transparent); }
+  70% { transform: scale(1); opacity: 0.92; box-shadow: 0 0 0 5px color-mix(in srgb, var(--pt-blue) 0%, transparent); }
+  100% { transform: scale(0.92); opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--pt-blue) 0%, transparent); }
+}
+.pt-pulse-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--pt-blue);
+  flex: none;
+  animation: pt-pulse-ring 1.6s ease-out infinite;
+}
+.pt-ai-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 #mr-action-form {
   margin-top: 14px;
   padding-top: 14px;
@@ -2060,7 +2081,7 @@ button.pt-pill-info:hover { filter: brightness(1.12); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pt-skel, .pt-tab, .pt-btn, .pt-icon-btn, .pt-list-row, .pt-drill-chev {
+  .pt-skel, .pt-tab, .pt-btn, .pt-icon-btn, .pt-list-row, .pt-drill-chev, .pt-pulse-dot {
     animation: none !important;
     transition: none !important;
   }
