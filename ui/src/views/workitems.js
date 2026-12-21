@@ -155,53 +155,125 @@ export function renderWorkitemList() {
   renderPaginationBar('wi-pagination', state.wiPagination, (p) => loadWorkitems(p), false);
 }
 
-export async function loadProjects() {
-  if (!state.selectedOrgId) return;
-  state.loading.projects = true;
-  renderWorkitemList();
-  try {
-    const res = await callTool('yunxiao_app_list_projects', {
-      orgId: state.selectedOrgId,
-      perPage: 50,
-    });
-    state.projects = res.projects || [];
-    const projSelect = $('wi-project-select');
-    projSelect.innerHTML =
-      state.projects.length > 0
-        ? state.projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('')
-        : '<option value="">暂无项目</option>';
-    if (!state.wiProjectId || !state.projects.some((p) => p.id === state.wiProjectId)) {
-      state.wiProjectId = state.projects[0]?.id || '';
-    }
-    if (state.wiProjectId) projSelect.value = state.wiProjectId;
-    refreshPtSelect(projSelect);
+const WI_SWR_STORAGE_KEY = 'yunxiao_workitems_swr_v1';
+const WI_SWR_TTL_MS = 60_000;
 
-    const dailySelect = $('daily-project-select');
-    if (dailySelect) {
-      dailySelect.innerHTML =
-        state.projects.length > 0
-          ? state.projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('')
-          : '<option value="">暂无项目</option>';
-      if (!state.dailyProjectId || !state.projects.some((p) => p.id === state.dailyProjectId)) {
-        state.dailyProjectId = state.wiProjectId || state.projects[0]?.id || '';
-      }
-      if (state.dailyProjectId) dailySelect.value = state.dailyProjectId;
-      refreshPtSelect(dailySelect);
-    }
-  } catch (err) {
-    showErrorNotice(err.message);
-  } finally {
-    state.loading.projects = false;
-    renderWorkitemList();
+function buildWiSwrKey(page) {
+  return `${state.selectedOrgId || ''}::${state.wiProjectId || ''}::${state.wiCategory || 'Req'}::${state.wiScope || 'all'}::${page}`;
+}
+
+function readWiSwrSnapshot(key) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WI_SWR_STORAGE_KEY) || '{}');
+    const entry = raw?.[key];
+    if (!entry || !Array.isArray(entry.items)) return null;
+    if (Date.now() - Number(entry.savedAt || 0) > WI_SWR_TTL_MS) return null;
+    return entry;
+  } catch {
+    return null;
   }
 }
 
-export async function loadWorkitems(page = 1) {
+function writeWiSwrSnapshot(key, items, pagination) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WI_SWR_STORAGE_KEY) || '{}');
+    raw[key] = { savedAt: Date.now(), items, pagination };
+    const keys = Object.keys(raw);
+    if (keys.length > 8) {
+      keys
+        .sort((a, b) => (raw[b]?.savedAt || 0) - (raw[a]?.savedAt || 0))
+        .slice(8)
+        .forEach((k) => delete raw[k]);
+    }
+    localStorage.setItem(WI_SWR_STORAGE_KEY, JSON.stringify(raw));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+let projectsLoadPromise = null;
+let projectsLoadOrgId = '';
+
+export async function loadProjects() {
+  if (!state.selectedOrgId) return;
+  if (projectsLoadPromise && projectsLoadOrgId === state.selectedOrgId) {
+    return projectsLoadPromise;
+  }
+  const reqOrgId = state.selectedOrgId;
+  projectsLoadOrgId = reqOrgId;
+  state.loading.projects = true;
+  if (state.workitems.length === 0) renderWorkitemList();
+
+  const run = (async () => {
+    try {
+      const res = await callTool('yunxiao_app_list_projects', {
+        orgId: reqOrgId,
+        perPage: 50,
+      });
+      if (state.selectedOrgId !== reqOrgId) return;
+      state.projects = res.projects || [];
+      const projSelect = $('wi-project-select');
+      projSelect.innerHTML =
+        state.projects.length > 0
+          ? state.projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('')
+          : '<option value="">暂无项目</option>';
+      if (!state.wiProjectId || !state.projects.some((p) => p.id === state.wiProjectId)) {
+        state.wiProjectId = state.projects[0]?.id || '';
+      }
+      if (state.wiProjectId) projSelect.value = state.wiProjectId;
+      refreshPtSelect(projSelect);
+
+      const dailySelect = $('daily-project-select');
+      if (dailySelect) {
+        dailySelect.innerHTML =
+          state.projects.length > 0
+            ? state.projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('')
+            : '<option value="">暂无项目</option>';
+        if (!state.dailyProjectId || !state.projects.some((p) => p.id === state.dailyProjectId)) {
+          state.dailyProjectId = state.wiProjectId || state.projects[0]?.id || '';
+        }
+        if (state.dailyProjectId) dailySelect.value = state.dailyProjectId;
+        refreshPtSelect(dailySelect);
+      }
+    } catch (err) {
+      showErrorNotice(err.message);
+    } finally {
+      state.loading.projects = false;
+      renderWorkitemList();
+    }
+  })();
+
+  projectsLoadPromise = run;
+  try {
+    await run;
+  } finally {
+    if (projectsLoadPromise === run) projectsLoadPromise = null;
+  }
+}
+
+let wiLoadSeq = 0;
+
+export async function loadWorkitems(page = 1, { forceRefresh = false } = {}) {
   if (!state.selectedOrgId || !state.wiProjectId) return;
   const targetPage = Math.max(1, Number(page) || 1);
+  const reqSeq = ++wiLoadSeq;
   state.wiPage = targetPage;
-  state.loading.workitems = true;
-  renderWorkitemList();
+
+  const canUseSwr = !forceRefresh && !state.wiSearch;
+  const swrKey = canUseSwr ? buildWiSwrKey(targetPage) : '';
+  const snapshot = swrKey ? readWiSwrSnapshot(swrKey) : null;
+
+  if (snapshot) {
+    state.workitems = snapshot.items;
+    state.wiPagination = snapshot.pagination || null;
+    state.loading.workitems = false;
+    syncWorkitemStatusOptions();
+    renderWorkitemList();
+  } else {
+    state.loading.workitems = true;
+    renderWorkitemList();
+  }
+
   try {
     const res = await callTool('yunxiao_app_list_workitems', {
       orgId: state.selectedOrgId,
@@ -213,14 +285,22 @@ export async function loadWorkitems(page = 1) {
       page: targetPage,
       perPage: state.wiPerPage,
     });
+    if (reqSeq !== wiLoadSeq) return;
     state.workitems = res.workitems || [];
     state.wiPagination = res.pagination || null;
+    if (swrKey) {
+      writeWiSwrSnapshot(swrKey, state.workitems, state.wiPagination);
+    }
     syncWorkitemStatusOptions();
   } catch (err) {
-    showErrorNotice(err.message);
+    if (!snapshot) {
+      showErrorNotice(err.message);
+    }
   } finally {
-    state.loading.workitems = false;
-    renderWorkitemList();
+    if (reqSeq === wiLoadSeq) {
+      state.loading.workitems = false;
+      renderWorkitemList();
+    }
   }
 }
 

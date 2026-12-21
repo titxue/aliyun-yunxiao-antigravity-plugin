@@ -98,11 +98,14 @@ export function setActiveTab(tabName, { skipLoad = false } = {}) {
     actions.loadChangeRequests();
   } else if (tabName === 'workitems' && state.selectedOrgId) {
     if (state.projects.length === 0) {
+      actions.renderWorkitemList();
       actions.loadProjects().then(() => {
-        if (state.wiProjectId) actions.loadWorkitems();
+        if (state.wiProjectId && state.workitems.length === 0) actions.loadWorkitems(1);
       });
     } else if (state.workitems.length === 0 && state.wiProjectId) {
-      actions.loadWorkitems();
+      actions.loadWorkitems(1);
+    } else {
+      actions.renderWorkitemList();
     }
   } else if (tabName === 'daily' && state.selectedOrgId) {
     actions.hydrateDailyFromSwrCache?.();
@@ -126,18 +129,28 @@ export function setActiveTab(tabName, { skipLoad = false } = {}) {
   } else if (tabName === 'repositories' && state.selectedOrgId && state.repositories.length === 0) {
     actions.loadRepositories(1);
   } else if (tabName === 'branches' && state.selectedOrgId) {
-    if (getRepoCatalog().length === 0) {
+    const catalog = getRepoCatalog();
+    if (catalog.length === 0) {
       actions.loadAllRepositoriesForDropdowns().then(() => {
-        const catalog = getRepoCatalog();
-        if (!state.branchRepoId && catalog[0]) {
-          state.branchRepoId = catalog[0].id;
+        const loaded = getRepoCatalog();
+        if (!state.branchRepoId && loaded[0]) {
+          state.branchRepoId = loaded[0].id;
           $('branch-repo-select').value = state.branchRepoId;
           refreshPtSelect($('branch-repo-select'));
         }
-        if (state.branchRepoId) actions.loadBranches(1);
+        if (state.branchRepoId && state.branches.length === 0) actions.loadBranches(1);
       });
-    } else if (state.branchRepoId) {
-      actions.loadBranches(1);
+    } else {
+      if (!state.branchRepoId && catalog[0]) {
+        state.branchRepoId = catalog[0].id;
+        $('branch-repo-select').value = state.branchRepoId;
+        refreshPtSelect($('branch-repo-select'));
+      }
+      if (state.branchRepoId && state.branches.length === 0) {
+        actions.loadBranches(1);
+      } else {
+        actions.renderBranchList();
+      }
     }
   }
 }
