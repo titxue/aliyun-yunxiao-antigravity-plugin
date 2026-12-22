@@ -420,30 +420,34 @@ const watchedBackendFiles = [
   path.join(__dirname, 'conversation-ui.mjs'),
   path.join(__dirname, 'conversation-mrs.mjs'),
   path.join(pluginRoot, 'sidecars', 'workbench', 'yunxiao-client.mjs'),
+  path.join(pluginRoot, 'skills', 'yunxiao-codeup-context', 'scripts', 'detect-codeup-repo.mjs'),
 ];
-const initialBackendMtimes = new Map(
-  watchedBackendFiles.map((f) => {
-    try {
-      return [f, fs.statSync(f).mtimeMs];
-    } catch {
-      return [f, 0];
-    }
-  })
+const readFileFingerprint = (f) => {
+  try {
+    const st = fs.statSync(f);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return '';
+  }
+};
+const initialBackendFingerprints = new Map(
+  watchedBackendFiles.map((f) => [f, readFileFingerprint(f)])
 );
 let restarting = false;
 setInterval(() => {
   if (restarting) return;
-  for (const [file, prevMtime] of initialBackendMtimes.entries()) {
-    try {
-      const curMtime = fs.statSync(file).mtimeMs;
-      if (prevMtime && curMtime !== prevMtime) {
-        restarting = true;
-        console.log(`[aliyun-yunxiao-sidecar] Backend updated (${path.basename(file)}), restarting...`);
+  for (const [file, prevFp] of initialBackendFingerprints.entries()) {
+    const curFp = readFileFingerprint(file);
+    if (prevFp && curFp && curFp !== prevFp) {
+      restarting = true;
+      console.log(`[aliyun-yunxiao-sidecar] Backend updated (${path.basename(file)}), restarting...`);
+      // Debounce 600ms so install.ps1 finishes copying all files before exit
+      setTimeout(() => {
+        const forceTimer = setTimeout(() => process.exit(0), 1500);
+        forceTimer.unref();
         Promise.resolve(app.close()).finally(() => process.exit(0));
-        return;
-      }
-    } catch {
-      // Ignore transient unlink/copy windows
+      }, 600).unref();
+      return;
     }
   }
 }, 2500).unref();
