@@ -69,17 +69,53 @@ export function applyTheme(ctx) {
   }
 }
 
+const TRANSIENT_HTTP_STATUS = new Set([502, 503, 504]);
+const READ_TOOL_RE = /^yunxiao_app_(?:get|list|scan|find|collect|ui_version)/;
+const RETRY_DELAYS_MS = [400, 1000, 2000];
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function callTool(name, args = {}) {
   if (isSidecarRuntime) {
-    const res = await window.sidecar.fetch(`/api/${name}`, {
-      method: 'POST',
-      body: JSON.stringify(args || {}),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data?.ok === false || data?.error) {
-      throw new Error(data?.error || `请求失败（HTTP ${res.status}）`);
+    const isReadTool = READ_TOOL_RE.test(String(name || ''));
+    const maxAttempts = isReadTool ? RETRY_DELAYS_MS.length + 1 : 2;
+    let lastError = null;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let res;
+      try {
+        res = await window.sidecar.fetch(`/api/${name}`, {
+          method: 'POST',
+          body: JSON.stringify(args || {}),
+        });
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxAttempts - 1 && isReadTool) {
+          await sleepMs(RETRY_DELAYS_MS[attempt] || 1000);
+          continue;
+        }
+        throw err;
+      }
+
+      if (TRANSIENT_HTTP_STATUS.has(res.status) && attempt < maxAttempts - 1) {
+        await sleepMs(RETRY_DELAYS_MS[attempt] || 1000);
+        continue;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false || data?.error) {
+        lastError = new Error(data?.error || `请求失败（HTTP ${res.status}）`);
+        if (TRANSIENT_HTTP_STATUS.has(res.status) && attempt < maxAttempts - 1) {
+          await sleepMs(RETRY_DELAYS_MS[attempt] || 1000);
+          continue;
+        }
+        throw lastError;
+      }
+      return data;
     }
-    return data;
+    throw lastError || new Error(`请求失败：${name}`);
   }
 
   const res = await app.callServerTool({ name, arguments: args });

@@ -265,14 +265,14 @@ export async function hydrateFromBootstrap(data) {
       // so the 需求/任务 tab count badge is accurate immediately and switching tabs is instant.
       void (async () => {
         if (state.projects.length === 0) {
-          await actions.loadProjects();
+          await actions.loadProjects({ silent: true });
         }
         const bgTasks = [];
         if (state.wiProjectId && state.workitems.length === 0) {
-          bgTasks.push(actions.loadWorkitems(1));
+          bgTasks.push(actions.loadWorkitems(1, { silent: true }));
         }
         if (isDailyEnabled() && state.dailyProjectId && state.dailyTasks.length === 0) {
-          bgTasks.push(actions.loadDailyTasks());
+          bgTasks.push(actions.loadDailyTasks({ silent: true }));
         }
         if (bgTasks.length > 0) await Promise.all(bgTasks);
       })();

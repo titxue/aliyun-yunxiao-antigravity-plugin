@@ -23019,18 +23019,34 @@ var YunxiaoApiClient = class {
       "Content-Type": "application/json",
       "x-yunxiao-token": this.token
     };
+    const isRetryableMethod = method === "GET" || /:search$/i.test(apiPath);
+    const retryDelays = isRetryableMethod ? [450, 1100] : [];
+    const retryStatuses = /* @__PURE__ */ new Set([429, 500, 502, 503, 504]);
     let res;
-    try {
-      res = await fetch(url, {
-        method,
-        headers,
-        body: body ? JSON.stringify(body) : void 0,
-        signal: AbortSignal.timeout(15e3)
-      });
-    } catch (err) {
-      throw new Error(`\u65E0\u6CD5\u8FDE\u63A5\u5230\u4E91\u6548 OpenAPI\uFF08${this.apiBase}\uFF09\uFF1A${err.message}`);
+    let text = "";
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      try {
+        res = await fetch(url, {
+          method,
+          headers,
+          body: body ? JSON.stringify(body) : void 0,
+          signal: AbortSignal.timeout(15e3)
+        });
+      } catch (err) {
+        if (attempt < retryDelays.length) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+          continue;
+        }
+        throw new Error(`\u65E0\u6CD5\u8FDE\u63A5\u5230\u4E91\u6548 OpenAPI\uFF08${this.apiBase}\uFF09\uFF1A${err.message}`);
+      }
+      if (retryStatuses.has(res.status) && attempt < retryDelays.length) {
+        await res.text().catch(() => "");
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+      text = await res.text();
+      break;
     }
-    const text = await res.text();
     let json = null;
     try {
       json = text ? JSON.parse(text) : null;

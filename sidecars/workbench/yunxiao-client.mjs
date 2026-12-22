@@ -1453,19 +1453,37 @@ export class YunxiaoApiClient {
       'x-yunxiao-token': this.token,
     };
 
-    let res;
-    try {
-      res = await fetch(url, {
-        method,
-        headers,
-        body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(15000),
-      });
-    } catch (err) {
-      throw new Error(`无法连接到云效 OpenAPI（${this.apiBase}）：${err.message}`);
-    }
+    const isRetryableMethod = method === 'GET' || /:search$/i.test(apiPath);
+    const retryDelays = isRetryableMethod ? [450, 1100] : [];
+    const retryStatuses = new Set([429, 500, 502, 503, 504]);
 
-    const text = await res.text();
+    let res;
+    let text = '';
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      try {
+        res = await fetch(url, {
+          method,
+          headers,
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(15000),
+        });
+      } catch (err) {
+        if (attempt < retryDelays.length) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+          continue;
+        }
+        throw new Error(`无法连接到云效 OpenAPI（${this.apiBase}）：${err.message}`);
+      }
+
+      if (retryStatuses.has(res.status) && attempt < retryDelays.length) {
+        await res.text().catch(() => '');
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+
+      text = await res.text();
+      break;
+    }
     let json = null;
     try {
       json = text ? JSON.parse(text) : null;

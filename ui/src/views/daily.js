@@ -629,7 +629,7 @@ function writeDailySwrSnapshot(key, tasks, serverTotal) {
 
 let dailyLoadPromise = null;
 
-export async function loadDailyTasks({ forceRefresh = false } = {}) {
+export async function loadDailyTasks({ forceRefresh = false, silent = false } = {}) {
   if (!state.selectedOrgId || !state.dailyProjectId || !state.user?.id) return;
   if (dailyLoadPromise && !forceRefresh) return dailyLoadPromise;
 
@@ -685,7 +685,7 @@ export async function loadDailyTasks({ forceRefresh = false } = {}) {
         const cap = Math.min(totalPages, MAX_PAGES);
         const remainingPages = [];
         for (let p = 2; p <= cap; p += 1) remainingPages.push(p);
-        const CONCURRENCY = 4;
+        const CONCURRENCY = 2;
         for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
           const chunk = remainingPages.slice(i, i + CONCURRENCY);
           const results = await Promise.all(
@@ -728,7 +728,7 @@ export async function loadDailyTasks({ forceRefresh = false } = {}) {
         writeDailySwrSnapshot(swrKey, state.dailyTasks, state.dailyServerTotal);
       }
     } catch (err) {
-      if (!hasWarmData) {
+      if (!hasWarmData && !silent) {
         showErrorNotice(`加载本人日报失败：${err.message}`);
       }
     } finally {

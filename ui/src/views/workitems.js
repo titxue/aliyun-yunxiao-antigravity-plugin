@@ -194,7 +194,7 @@ function writeWiSwrSnapshot(key, items, pagination) {
 let projectsLoadPromise = null;
 let projectsLoadOrgId = '';
 
-export async function loadProjects() {
+export async function loadProjects({ silent = false } = {}) {
   if (!state.selectedOrgId) return;
   if (projectsLoadPromise && projectsLoadOrgId === state.selectedOrgId) {
     return projectsLoadPromise;
@@ -236,7 +236,7 @@ export async function loadProjects() {
         refreshPtSelect(dailySelect);
       }
     } catch (err) {
-      showErrorNotice(err.message);
+      if (!silent) showErrorNotice(err.message);
     } finally {
       state.loading.projects = false;
       renderWorkitemList();
@@ -253,7 +253,7 @@ export async function loadProjects() {
 
 let wiLoadSeq = 0;
 
-export async function loadWorkitems(page = 1, { forceRefresh = false } = {}) {
+export async function loadWorkitems(page = 1, { forceRefresh = false, silent = false } = {}) {
   if (!state.selectedOrgId || !state.wiProjectId) return;
   const targetPage = Math.max(1, Number(page) || 1);
   const reqSeq = ++wiLoadSeq;
@@ -293,7 +293,7 @@ export async function loadWorkitems(page = 1, { forceRefresh = false } = {}) {
     }
     syncWorkitemStatusOptions();
   } catch (err) {
-    if (!snapshot) {
+    if (!snapshot && !silent) {
       showErrorNotice(err.message);
     }
   } finally {
