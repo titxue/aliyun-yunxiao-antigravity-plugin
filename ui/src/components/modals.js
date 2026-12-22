@@ -4,7 +4,7 @@
 
 import { $, actions, getRepoCatalog, state } from '../core/state.js';
 import { callTool } from '../core/bridge.js';
-import { escapeHtml, formatLocalDate, renderSimpleMarkdown } from '../core/utils.js';
+import { escapeHtml, formatLocalDate, iconClose, renderSimpleMarkdown } from '../core/utils.js';
 import { closeActivePtMenu, ptSelectControllers, refreshPtSelect } from './select.js';
 
 export function renderNewMrLinkedChips() {
@@ -24,7 +24,7 @@ export function renderNewMrLinkedChips() {
       (w, idx) => `
       <span class="pt-linked-chip" title="${escapeHtml(`${w.serialNumber ? `${w.serialNumber} ` : ''}${w.subject}`)}">
         <span class="pt-linked-chip-label">${w.serialNumber ? `<strong>${escapeHtml(w.serialNumber)}</strong> ` : ''}${escapeHtml(w.subject)}</span>
-        <button class="pt-linked-chip-rm" type="button" data-rm-new-mr-wi="${idx}" aria-label="移除关联">×</button>
+        <button class="pt-linked-chip-rm" type="button" data-rm-new-mr-wi="${idx}" aria-label="移除关联">${iconClose(11)}</button>
       </span>
     `
     )

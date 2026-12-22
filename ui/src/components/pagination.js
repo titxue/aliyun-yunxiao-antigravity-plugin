@@ -3,7 +3,7 @@
  */
 
 import { $, actions } from '../core/state.js';
-import { escapeHtml } from '../core/utils.js';
+import { escapeHtml, iconChevronLeft, iconChevronRight } from '../core/utils.js';
 
 export function renderNotConfiguredEmpty(container) {
   container.innerHTML = `
@@ -85,9 +85,9 @@ export function renderPaginationBar(containerId, pagination, onPageChange, disab
   el.innerHTML = `
     <span class="pt-page-info">${escapeHtml(infoText)}</span>
     <div class="pt-page-controls">
-      <button class="pt-page-btn" type="button" data-page-target="${page - 1}" ${!hasPrev || disabled ? 'disabled' : ''} aria-label="上一页">‹ 上一页</button>
+      <button class="pt-page-btn" type="button" data-page-target="${page - 1}" ${!hasPrev || disabled ? 'disabled' : ''} aria-label="上一页">${iconChevronLeft(12)}<span>上一页</span></button>
       ${pageButtonsHtml}
-      <button class="pt-page-btn" type="button" data-page-target="${page + 1}" ${!hasNext || disabled ? 'disabled' : ''} aria-label="下一页">下一页 ›</button>
+      <button class="pt-page-btn" type="button" data-page-target="${page + 1}" ${!hasNext || disabled ? 'disabled' : ''} aria-label="下一页"><span>下一页</span>${iconChevronRight(12)}</button>
     </div>
   `;
 

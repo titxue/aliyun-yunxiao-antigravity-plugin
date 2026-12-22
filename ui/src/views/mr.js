@@ -4,7 +4,7 @@
 
 import { $, actions, getRepoCatalog, resolveMrRepoDisplay, state } from '../core/state.js';
 import { attachAgentContext, callTool, isSidecarRuntime, sendAgentMessage, startReviewConversation } from '../core/bridge.js';
-import { escapeHtml, flashButtonLabel, formatRelativeTime, mrIconSvg, showErrorNotice, skeletonHtml } from '../core/utils.js';
+import { escapeHtml, flashButtonLabel, formatRelativeTime, iconArrowRight, mrIconSvg, showErrorNotice, skeletonHtml } from '../core/utils.js';
 import { renderNotConfiguredEmpty, renderPaginationBar } from '../components/pagination.js';
 
 export function updateMetrics() {
@@ -346,7 +346,7 @@ export function renderMrGroups() {
               <div class="pt-group-branch-row">
                 <span class="pt-pill pt-pill-info">联动 ${group.summary.repoCount || group.items.length} 仓</span>
                 <span class="pt-group-branch" title="${escapeHtml(group.sourceBranch)}">${escapeHtml(group.sourceBranch)}</span>
-                <span class="pt-muted">→</span>
+                ${iconArrowRight(11)}
                 <span class="pt-branch-tag" title="${escapeHtml(group.targetBranch)}">${escapeHtml(group.targetBranch)}</span>
               </div>
               <div class="pt-row-sub" style="margin-top:0;">
@@ -492,7 +492,7 @@ export function renderMrList() {
               ${linkedCount >= 2 ? `<button class="pt-pill pt-pill-info" type="button" data-jump-group="${escapeHtml(groupKey)}" title="点击切换到跨仓聚合视图查看同分支全部 ${linkedCount} 个仓库">联动 ${linkedCount} 仓</button>` : ''}
               <span class="mr-branches">
                 <span class="pt-branch-tag" title="${escapeHtml(mr.sourceBranch)}">${escapeHtml(mr.sourceBranch)}</span>
-                <span>→</span>
+                ${iconArrowRight(11)}
                 <span class="pt-branch-tag" title="${escapeHtml(mr.targetBranch)}">${escapeHtml(mr.targetBranch)}</span>
               </span>
               ${mr.authorName ? `<span class="mr-author">${escapeHtml(mr.authorName)}</span>` : ''}

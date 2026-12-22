@@ -8,6 +8,8 @@ import {
   escapeHtml,
   flashButtonLabel,
   formatRelativeTime,
+  iconArrowRight,
+  iconExternalLink,
   mrIconSvg,
   renderSimpleMarkdown,
   showErrorNotice,
@@ -526,7 +528,7 @@ export async function openWorkitemDrawer(wi) {
     ${wi.category === 'Req' ? `<button id="btn-wi-create-subtask" class="pt-btn pt-btn-sm" type="button">+ 子任务</button>` : ''}
     <button id="btn-wi-create-mr" class="pt-btn pt-btn-sm" type="button">创建关联 MR</button>
     ${canUpdateCtx ? `<button id="btn-wi-attach" class="pt-btn pt-btn-sm" type="button">附加到对话</button>` : ''}
-    ${wi.webUrl ? `<button id="btn-wi-open-web" class="pt-btn pt-btn-sm" type="button">云效 ↗</button>` : ''}
+    ${wi.webUrl ? `<button id="btn-wi-open-web" class="pt-btn pt-btn-sm" type="button">云效 ${iconExternalLink(12)}</button>` : ''}
   `;
 
   $('wi-drawer-body').innerHTML = `
@@ -659,14 +661,14 @@ export async function openWorkitemDrawer(wi) {
                   <span class="${pillCls}">${stateText}</span>
                   ${shortRepo ? `<span class="pt-chip-tag" title="${escapeHtml(cleanPath)}">${escapeHtml(shortRepo)}</span>` : ''}
                   ${item.sourceBranch ? `<span class="pt-branch-tag">${escapeHtml(item.sourceBranch)}</span>` : ''}
-                  ${item.sourceBranch && item.targetBranch ? `<span>→</span><span class="pt-branch-tag">${escapeHtml(item.targetBranch)}</span>` : ''}
+                  ${item.sourceBranch && item.targetBranch ? `${iconArrowRight(11)}<span class="pt-branch-tag">${escapeHtml(item.targetBranch)}</span>` : ''}
                   ${item.authorName ? `<span>· ${escapeHtml(item.authorName)}</span>` : ''}
                   ${item.updatedAt || item.associatedAt ? `<span>· ${escapeHtml(formatRelativeTime(item.updatedAt || item.associatedAt))}</span>` : ''}
                 </div>
               </div>
             </div>
             <div class="pt-row-actions">
-              ${item.webUrl ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-wi-code-open="${idx}" title="在 Codeup 打开">↗</button>` : ''}
+              ${item.webUrl ? `<button class="pt-ws-icon-btn" type="button" data-wi-code-open="${idx}" title="在 Codeup 打开" aria-label="在 Codeup 打开">${iconExternalLink(12)}</button>` : ''}
               ${
                 clickable
                   ? `<svg class="pt-row-chevron" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`

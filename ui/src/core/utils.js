@@ -36,10 +36,30 @@ export function formatLocalDate(offsetDays = 0) {
 
 let toastTimer = null;
 
+export function iconExternalLink(size = 12) {
+  return `<svg class="pt-inline-icon" viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7 9"/><path d="M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.3"/></svg>`;
+}
+
+export function iconClose(size = 11) {
+  return `<svg class="pt-inline-icon" viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
+}
+
+export function iconChevronLeft(size = 12) {
+  return `<svg class="pt-inline-icon" viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>`;
+}
+
+export function iconChevronRight(size = 12) {
+  return `<svg class="pt-inline-icon" viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+}
+
+export function iconArrowRight(size = 11) {
+  return `<svg class="pt-inline-icon pt-arrow-icon" viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9.5 4.5 13 8l-3.5 3.5"/></svg>`;
+}
+
 export function showErrorNotice(message) {
   const el = $('global-toast');
   el.className = 'pt-alert is-error';
-  el.innerHTML = `<div class="pt-alert-row"><span>${escapeHtml(message)}</span><button class="pt-alert-close" type="button" aria-label="关闭提示">✕</button></div>`;
+  el.innerHTML = `<div class="pt-alert-row"><span>${escapeHtml(message)}</span><button class="pt-alert-close" type="button" aria-label="关闭提示">${iconClose(12)}</button></div>`;
   el.querySelector('.pt-alert-close')?.addEventListener('click', () => {
     el.hidden = true;
   });

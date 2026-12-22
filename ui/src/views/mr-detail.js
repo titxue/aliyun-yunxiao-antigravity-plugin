@@ -9,6 +9,9 @@ import {
   escapeHtml,
   flashButtonLabel,
   formatRelativeTime,
+  iconArrowRight,
+  iconClose,
+  iconExternalLink,
   mrIconSvg,
   renderSimpleMarkdown,
   renderUnifiedDiffTable,
@@ -358,7 +361,7 @@ function bindMrActions(mr, detail) {
           <span class="pt-linked-chip">
             <input type="hidden" name="member" value="${escapeHtml(m.id)}">
             <span class="pt-linked-chip-label">${escapeHtml(m.name)}</span>
-            <button type="button" class="pt-linked-chip-rm" data-remove="${escapeHtml(m.id)}" aria-label="移除 ${escapeHtml(m.name)}">×</button>
+            <button type="button" class="pt-linked-chip-rm" data-remove="${escapeHtml(m.id)}" aria-label="移除 ${escapeHtml(m.name)}">${iconClose(11)}</button>
           </span>`).join('');
         form.querySelector('[type=submit]').disabled = !selected.size;
       }
@@ -440,7 +443,7 @@ export async function openMrDrawer(mr, loadedDetail) {
       ${mr.hasConflict ? '<span class="pt-pill pt-pill-closed">存在冲突</span>' : ''}
       <span class="pt-chip-tag" title="${escapeHtml(repoDisp.fullPath)}">${escapeHtml(repoDisp.shortName)}</span>
       <span class="pt-branch-tag">${escapeHtml(mr.sourceBranch)}</span>
-      <span>→</span>
+      ${iconArrowRight(11)}
       <span class="pt-branch-tag">${escapeHtml(mr.targetBranch)}</span>
       ${mr.authorName ? `<span>· ${escapeHtml(mr.authorName)}</span>` : ''}
       ${mr.updatedAt ? `<span>· ${escapeHtml(formatRelativeTime(mr.updatedAt))}</span>` : ''}
@@ -453,7 +456,7 @@ export async function openMrDrawer(mr, loadedDetail) {
   $('drawer-actions').innerHTML = `
     ${canMessage ? `<button id="btn-ai-review" class="pt-btn pt-btn-primary pt-btn-sm" type="button">发起 AI Review</button>` : ''}
     ${canUpdateCtx ? `<button id="btn-attach-mr" class="pt-btn pt-btn-sm" type="button">附加到对话</button>` : ''}
-    ${mr.webUrl ? `<button id="btn-open-mr-web" class="pt-btn pt-btn-sm" type="button">Codeup ↗</button>` : ''}
+    ${mr.webUrl ? `<button id="btn-open-mr-web" class="pt-btn pt-btn-sm" type="button">Codeup ${iconExternalLink(12)}</button>` : ''}
   `;
 
   $('btn-open-mr-web')?.addEventListener('click', () => openExternal(mr.webUrl));
@@ -656,7 +659,7 @@ export async function openMrDrawer(mr, loadedDetail) {
           </div>
           <div class="pt-toolbar" style="gap:6px;">
             <button id="btn-mr-refresh-links" class="pt-btn pt-btn-sm pt-btn-ghost" type="button" title="同步云效最新关联状态">刷新</button>
-            ${mrEditUrl ? `<button id="btn-mr-edit-links" class="pt-btn pt-btn-sm" type="button" title="云效 OpenAPI 暂未开放修改已有 MR 关联项接口，点击前往 Codeup 页面直接修改">修改关联 ↗</button>` : ''}
+            ${mrEditUrl ? `<button id="btn-mr-edit-links" class="pt-btn pt-btn-sm" type="button" title="云效 OpenAPI 暂未开放修改已有 MR 关联项接口，点击前往 Codeup 页面直接修改">修改关联 ${iconExternalLink(12)}</button>` : ''}
           </div>
         </div>
         <div class="pt-list-body">${relatedWiRowsHtml}</div>

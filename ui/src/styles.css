@@ -453,6 +453,23 @@ code {
   outline: 2px solid var(--pt-primary);
   outline-offset: 1px;
 }
+.pt-inline-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+}
+.pt-arrow-icon {
+  color: var(--pt-muted);
+}
+.pt-pill-btn,
+.pt-page-btn,
+.pt-alert-close,
+.pt-linked-chip-rm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
 
 /* ==================== Powertools Metric Cards ==================== */
 .pt-metrics {
