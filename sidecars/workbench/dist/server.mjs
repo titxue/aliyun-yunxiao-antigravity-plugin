@@ -22502,7 +22502,17 @@ async function checkoutLocalBranch({ repoDir = "", branch = "" } = {}) {
     hasLocalRef = false;
   }
   if (hasLocalRef) {
-    await runGit2(["checkout", cleanBranch], 2e4);
+    try {
+      await runGit2(["checkout", cleanBranch], 2e4);
+    } catch (err) {
+      const wtMatch = String(err?.message || "").match(/already used by worktree at ['"]([^'"]+)['"]/i);
+      if (wtMatch) {
+        throw new Error(
+          `\u5206\u652F ${cleanBranch} \u5DF2\u88AB\u5176\u4ED6 worktree\uFF08${wtMatch[1]}\uFF09\u5360\u7528\uFF0C\u53EF\u5728\u4E0A\u65B9\u300CGit Worktree\u300D\u6216\u8BE5\u5206\u652F\u884C\u70B9\u51FB\u300C\u5220\u5360\u7528\u300D\u6E05\u7406\u540E\u518D\u5207\u6362\u3002`
+        );
+      }
+      throw err;
+    }
   } else {
     await runGit2(["fetch", "origin", cleanBranch], 6e4);
     await runGit2(["checkout", "-b", cleanBranch, "--track", `origin/${cleanBranch}`], 2e4);
@@ -22512,6 +22522,135 @@ async function checkoutLocalBranch({ repoDir = "", branch = "" } = {}) {
     branch: cleanBranch,
     repoDir: resolved,
     message: `\u5DF2\u5207\u6362\u5230\u5206\u652F ${cleanBranch}`
+  };
+}
+function normFsPathKey(p) {
+  const resolved = path2.resolve(String(p || ""));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+async function listLocalWorktrees({ repoDir = "" } = {}) {
+  const resolved = path2.resolve(expandHomePath(repoDir));
+  if (!resolved || !fs2.existsSync(path2.join(resolved, ".git"))) {
+    return { repoDir: resolved, worktrees: [] };
+  }
+  try {
+    const { stdout } = await execFileAsync("git", ["worktree", "list", "--porcelain"], {
+      cwd: resolved,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      windowsHide: true,
+      timeout: 15e3,
+      maxBuffer: 2 * 1024 * 1024
+    });
+    const curKey = normFsPathKey(resolved);
+    const blocks = stdout.trim().split(/\r?\n\r?\n+/);
+    const worktrees = [];
+    for (let i = 0; i < blocks.length; i += 1) {
+      const lines = blocks[i].split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const entry = {
+        path: "",
+        head: "",
+        branch: "",
+        detached: false,
+        bare: false,
+        locked: false,
+        prunable: false,
+        isMain: i === 0,
+        isCurrentRepoDir: false
+      };
+      for (const line of lines) {
+        if (line.startsWith("worktree ")) {
+          entry.path = path2.resolve(line.slice("worktree ".length).trim());
+        } else if (line.startsWith("HEAD ")) {
+          entry.head = line.slice("HEAD ".length).trim().slice(0, 8);
+        } else if (line.startsWith("branch ")) {
+          const ref = line.slice("branch ".length).trim();
+          entry.branch = ref.replace(/^refs\/heads\//, "");
+        } else if (line === "detached") {
+          entry.detached = true;
+        } else if (line === "bare") {
+          entry.bare = true;
+        } else if (line === "locked" || line.startsWith("locked ")) {
+          entry.locked = true;
+        } else if (line === "prunable" || line.startsWith("prunable ")) {
+          entry.prunable = true;
+        }
+      }
+      if (!entry.path) continue;
+      entry.isCurrentRepoDir = normFsPathKey(entry.path) === curKey;
+      worktrees.push(entry);
+    }
+    return { repoDir: resolved, worktrees };
+  } catch (err) {
+    const detail = String(err?.stderr || err?.stdout || err?.message || "").trim();
+    const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || "\u67E5\u8BE2 Git worktree \u5931\u8D25";
+    throw new Error(firstLine.slice(0, 260));
+  }
+}
+async function removeLocalWorktree({ repoDir = "", worktreePath = "", force = false } = {}) {
+  const resolvedRepo = path2.resolve(expandHomePath(repoDir));
+  const resolvedTarget = path2.resolve(expandHomePath(worktreePath));
+  if (!resolvedRepo || !fs2.existsSync(path2.join(resolvedRepo, ".git"))) {
+    throw new Error(`\u672A\u627E\u5230\u6709\u6548\u7684\u672C\u5730 Git \u4ED3\u5E93\u76EE\u5F55\uFF1A${resolvedRepo || "(\u7A7A)"}`);
+  }
+  if (!resolvedTarget) {
+    throw new Error("\u7F3A\u5C11\u9700\u8981\u5220\u9664\u7684 worktree \u8DEF\u5F84\u3002");
+  }
+  const { worktrees } = await listLocalWorktrees({ repoDir: resolvedRepo });
+  const targetKey = normFsPathKey(resolvedTarget);
+  const matched = worktrees.find((wt) => normFsPathKey(wt.path) === targetKey);
+  if (!matched) {
+    throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u5C5E\u4E8E\u5F53\u524D\u4ED3\u5E93\u7684 Git worktree\uFF1A${resolvedTarget}`);
+  }
+  if (matched.isMain) {
+    throw new Error("\u5B89\u5168\u4FDD\u62A4\uFF1A\u4E0D\u80FD\u5220\u9664\u4E3B\u4ED3\u5E93\u76EE\u5F55\uFF0C\u4EC5\u652F\u6301\u6E05\u7406\u9644\u52A0\u7684 worktree \u76EE\u5F55\u3002");
+  }
+  if (matched.isCurrentRepoDir) {
+    throw new Error("\u5B89\u5168\u4FDD\u62A4\uFF1A\u4E0D\u80FD\u5220\u9664\u5F53\u524D\u6B63\u5728\u6253\u5F00\u7684\u5DE5\u4F5C\u533A\u76EE\u5F55\uFF0C\u8BF7\u5148\u5207\u6362\u5230\u5176\u4ED6\u76EE\u5F55\u3002");
+  }
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  try {
+    if (matched.prunable || !fs2.existsSync(matched.path)) {
+      await execFileAsync("git", ["worktree", "prune"], {
+        cwd: resolvedRepo,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 2e4
+      });
+    } else {
+      const args = ["worktree", "remove"];
+      if (force) args.push("--force");
+      args.push("--", matched.path);
+      await execFileAsync("git", args, {
+        cwd: resolvedRepo,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 3e4,
+        maxBuffer: 2 * 1024 * 1024
+      });
+    }
+  } catch (err) {
+    const detail = String(err?.stderr || err?.stdout || err?.message || "").trim();
+    const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || "\u5220\u9664 worktree \u5931\u8D25";
+    if (!force && /modified or untracked files/i.test(detail)) {
+      const dirtyErr = new Error(
+        `\u8BE5 worktree \u5B58\u5728\u672A\u63D0\u4EA4\u6216\u672A\u8DDF\u8E2A\u7684\u6587\u4EF6\uFF08${path2.basename(matched.path)}\uFF09\uFF0C\u5982\u9700\u5F3A\u5236\u5220\u9664\u8BF7\u518D\u6B21\u786E\u8BA4\u3002`
+      );
+      dirtyErr.code = "WORKTREE_DIRTY";
+      throw dirtyErr;
+    }
+    throw new Error(firstLine.slice(0, 260));
+  }
+  localCodeupScanCache.clear();
+  try {
+    if (fs2.existsSync(LOCAL_SCAN_CACHE_FILE)) fs2.unlinkSync(LOCAL_SCAN_CACHE_FILE);
+  } catch {
+  }
+  const after = await listLocalWorktrees({ repoDir: resolvedRepo }).catch(() => ({ worktrees: [] }));
+  return {
+    removedPath: matched.path,
+    branch: matched.branch || "",
+    worktrees: after.worktrees || [],
+    message: `\u5DF2\u5220\u9664 worktree\uFF1A${matched.path}${matched.branch ? `\uFF08\u91CA\u653E\u5206\u652F ${matched.branch}\uFF09` : ""}`
   };
 }
 function unwrapArray(data) {
@@ -24810,6 +24949,46 @@ function createWorkbenchServer() {
         return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_list_worktrees",
+    {
+      title: "\u5217\u51FA\u672C\u5730\u4ED3\u5E93 Git Worktree",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u68C0\u6D4B\u5E76\u5217\u51FA\u672C\u5730\u4ED3\u5E93\u5173\u8054\u7684\u6240\u6709 Git worktree \u76EE\u5F55\u53CA\u68C0\u51FA\u5206\u652F\u3002",
+      inputSchema: {
+        repoDir: external_exports.string()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const result = await listLocalWorktrees(args);
+        return appResult({ ok: true, ...result }, `Found ${result.worktrees.length} worktrees`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_remove_worktree",
+    {
+      title: "\u5220\u9664\u6307\u5B9A Git Worktree",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5B89\u5168\u5220\u9664\u9644\u52A0\u7684 Git worktree \u76EE\u5F55\u4EE5\u91CA\u653E\u5206\u652F\u5360\u7528\uFF08\u7981\u6B62\u5220\u9664\u4E3B\u76EE\u5F55\u4E0E\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\u3002",
+      inputSchema: {
+        repoDir: external_exports.string(),
+        worktreePath: external_exports.string(),
+        force: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const result = await removeLocalWorktree(args);
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appResult({ ok: false, error: err?.message || String(err), code: err?.code || "" }, err?.message || String(err));
       }
     }
   );

@@ -441,6 +441,16 @@
               <input id="branch-search" type="search" placeholder="搜索分支名（如 feat/、fix/）..." />
             </div>
           </div>
+          <section id="branch-worktree-card" class="pt-card" hidden>
+            <div class="pt-card-head">
+              <div class="pt-toolbar" style="gap:8px;">
+                <h2>Git Worktree</h2>
+                <span id="branch-worktree-sub" class="pt-range-note"></span>
+              </div>
+              <button id="btn-toggle-worktrees" class="pt-link-btn" type="button">收起</button>
+            </div>
+            <div id="branch-worktree-list" class="pt-list-body"></div>
+          </section>
           <section class="pt-card">
             <div class="pt-card-head">
               <h2>分支列表</h2>

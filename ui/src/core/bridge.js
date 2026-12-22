@@ -107,6 +107,7 @@ export async function callTool(name, args = {}) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false || data?.error) {
         lastError = new Error(data?.error || `请求失败（HTTP ${res.status}）`);
+        if (data?.code) lastError.code = data.code;
         if (TRANSIENT_HTTP_STATUS.has(res.status) && attempt < maxAttempts - 1) {
           await sleepMs(RETRY_DELAYS_MS[attempt] || 1000);
           continue;
@@ -125,7 +126,9 @@ export async function callTool(name, args = {}) {
       data?.error ||
       res?.content?.find((c) => c.type === 'text')?.text ||
       `工具调用失败：${name}`;
-    throw new Error(errMsg);
+    const err = new Error(errMsg);
+    if (data?.code) err.code = data.code;
+    throw err;
   }
   return data || {};
 }

@@ -805,7 +805,17 @@ export async function checkoutLocalBranch({ repoDir = '', branch = '' } = {}) {
   }
 
   if (hasLocalRef) {
-    await runGit(['checkout', cleanBranch], 20000);
+    try {
+      await runGit(['checkout', cleanBranch], 20000);
+    } catch (err) {
+      const wtMatch = String(err?.message || '').match(/already used by worktree at ['"]([^'"]+)['"]/i);
+      if (wtMatch) {
+        throw new Error(
+          `分支 ${cleanBranch} 已被其他 worktree（${wtMatch[1]}）占用，可在上方「Git Worktree」或该分支行点击「删占用」清理后再切换。`
+        );
+      }
+      throw err;
+    }
   } else {
     // Ensure remote tracking ref exists locally before creating tracking branch
     await runGit(['fetch', 'origin', cleanBranch], 60000);
@@ -817,6 +827,153 @@ export async function checkoutLocalBranch({ repoDir = '', branch = '' } = {}) {
     branch: cleanBranch,
     repoDir: resolved,
     message: `已切换到分支 ${cleanBranch}`,
+  };
+}
+
+function normFsPathKey(p) {
+  const resolved = path.resolve(String(p || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * List all Git worktrees associated with `repoDir` via `git worktree list --porcelain`.
+ */
+export async function listLocalWorktrees({ repoDir = '' } = {}) {
+  const resolved = path.resolve(expandHomePath(repoDir));
+  if (!resolved || !fs.existsSync(path.join(resolved, '.git'))) {
+    return { repoDir: resolved, worktrees: [] };
+  }
+  try {
+    const { stdout } = await execFileAsync('git', ['worktree', 'list', '--porcelain'], {
+      cwd: resolved,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      windowsHide: true,
+      timeout: 15000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+
+    const curKey = normFsPathKey(resolved);
+    const blocks = stdout.trim().split(/\r?\n\r?\n+/);
+    const worktrees = [];
+
+    for (let i = 0; i < blocks.length; i += 1) {
+      const lines = blocks[i].split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const entry = {
+        path: '',
+        head: '',
+        branch: '',
+        detached: false,
+        bare: false,
+        locked: false,
+        prunable: false,
+        isMain: i === 0,
+        isCurrentRepoDir: false,
+      };
+      for (const line of lines) {
+        if (line.startsWith('worktree ')) {
+          entry.path = path.resolve(line.slice('worktree '.length).trim());
+        } else if (line.startsWith('HEAD ')) {
+          entry.head = line.slice('HEAD '.length).trim().slice(0, 8);
+        } else if (line.startsWith('branch ')) {
+          const ref = line.slice('branch '.length).trim();
+          entry.branch = ref.replace(/^refs\/heads\//, '');
+        } else if (line === 'detached') {
+          entry.detached = true;
+        } else if (line === 'bare') {
+          entry.bare = true;
+        } else if (line === 'locked' || line.startsWith('locked ')) {
+          entry.locked = true;
+        } else if (line === 'prunable' || line.startsWith('prunable ')) {
+          entry.prunable = true;
+        }
+      }
+      if (!entry.path) continue;
+      entry.isCurrentRepoDir = normFsPathKey(entry.path) === curKey;
+      worktrees.push(entry);
+    }
+
+    return { repoDir: resolved, worktrees };
+  } catch (err) {
+    const detail = String(err?.stderr || err?.stdout || err?.message || '').trim();
+    const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || '查询 Git worktree 失败';
+    throw new Error(firstLine.slice(0, 260));
+  }
+}
+
+/**
+ * Safely remove a linked Git worktree belonging to `repoDir`.
+ * Refuses to remove the main worktree or the currently active `repoDir`.
+ */
+export async function removeLocalWorktree({ repoDir = '', worktreePath = '', force = false } = {}) {
+  const resolvedRepo = path.resolve(expandHomePath(repoDir));
+  const resolvedTarget = path.resolve(expandHomePath(worktreePath));
+  if (!resolvedRepo || !fs.existsSync(path.join(resolvedRepo, '.git'))) {
+    throw new Error(`未找到有效的本地 Git 仓库目录：${resolvedRepo || '(空)'}`);
+  }
+  if (!resolvedTarget) {
+    throw new Error('缺少需要删除的 worktree 路径。');
+  }
+
+  const { worktrees } = await listLocalWorktrees({ repoDir: resolvedRepo });
+  const targetKey = normFsPathKey(resolvedTarget);
+  const matched = worktrees.find((wt) => normFsPathKey(wt.path) === targetKey);
+  if (!matched) {
+    throw new Error(`目标目录不属于当前仓库的 Git worktree：${resolvedTarget}`);
+  }
+  if (matched.isMain) {
+    throw new Error('安全保护：不能删除主仓库目录，仅支持清理附加的 worktree 目录。');
+  }
+  if (matched.isCurrentRepoDir) {
+    throw new Error('安全保护：不能删除当前正在打开的工作区目录，请先切换到其他目录。');
+  }
+
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  try {
+    if (matched.prunable || !fs.existsSync(matched.path)) {
+      await execFileAsync('git', ['worktree', 'prune'], {
+        cwd: resolvedRepo,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 20000,
+      });
+    } else {
+      const args = ['worktree', 'remove'];
+      if (force) args.push('--force');
+      args.push('--', matched.path);
+      await execFileAsync('git', args, {
+        cwd: resolvedRepo,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 30000,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+    }
+  } catch (err) {
+    const detail = String(err?.stderr || err?.stdout || err?.message || '').trim();
+    const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || '删除 worktree 失败';
+    if (!force && /modified or untracked files/i.test(detail)) {
+      const dirtyErr = new Error(
+        `该 worktree 存在未提交或未跟踪的文件（${path.basename(matched.path)}），如需强制删除请再次确认。`
+      );
+      dirtyErr.code = 'WORKTREE_DIRTY';
+      throw dirtyErr;
+    }
+    throw new Error(firstLine.slice(0, 260));
+  }
+
+  localCodeupScanCache.clear();
+  try {
+    if (fs.existsSync(LOCAL_SCAN_CACHE_FILE)) fs.unlinkSync(LOCAL_SCAN_CACHE_FILE);
+  } catch {
+    // Non-fatal
+  }
+
+  const after = await listLocalWorktrees({ repoDir: resolvedRepo }).catch(() => ({ worktrees: [] }));
+  return {
+    removedPath: matched.path,
+    branch: matched.branch || '',
+    worktrees: after.worktrees || [],
+    message: `已删除 worktree：${matched.path}${matched.branch ? `（释放分支 ${matched.branch}）` : ''}`,
   };
 }
 

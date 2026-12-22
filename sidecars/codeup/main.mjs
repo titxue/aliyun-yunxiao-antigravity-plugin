@@ -20,8 +20,10 @@ import {
   createClientFromConfig,
   getSafeConfigStatus,
   isPlaceholderToken,
+  listLocalWorktrees,
   openLocalDirectory,
   pushLocalFeatureBranch,
+  removeLocalWorktree,
   saveEnvConfig,
   scanLocalCodeupRepos,
 } from '../workbench/yunxiao-client.mjs';
@@ -231,6 +233,20 @@ app.api('/api/yunxiao_app_push_branch', async (data = {}) => {
 app.api('/api/yunxiao_app_checkout_branch', async (data = {}) => {
   const result = await checkoutLocalBranch(data);
   return { ok: true, ...result };
+});
+
+app.api('/api/yunxiao_app_list_worktrees', async (data = {}) => {
+  const result = await listLocalWorktrees(data);
+  return { ok: true, ...result };
+});
+
+app.api('/api/yunxiao_app_remove_worktree', async (data = {}) => {
+  try {
+    const result = await removeLocalWorktree(data);
+    return { ok: true, ...result };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err), code: err?.code || '' };
+  }
 });
 
 app.api('/api/yunxiao_app_scan_local_repos', async (data = {}) => {

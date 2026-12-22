@@ -458,6 +458,207 @@ function getDefaultBranchName(repo, branches = state.branches) {
   );
 }
 
+let worktreeArmedPath = '';
+let worktreeArmedForce = false;
+let worktreeArmTimer = null;
+
+function clearWorktreeArm() {
+  worktreeArmedPath = '';
+  worktreeArmedForce = false;
+  if (worktreeArmTimer) {
+    clearTimeout(worktreeArmTimer);
+    worktreeArmTimer = null;
+  }
+}
+
+function getOccupyingWorktreeForBranch(branchName) {
+  if (!branchName || !Array.isArray(state.branchWorktrees)) return null;
+  return (
+    state.branchWorktrees.find(
+      (wt) => !wt.isCurrentRepoDir && wt.branch && wt.branch === branchName
+    ) || null
+  );
+}
+
+async function handleRemoveWorktreeClick(repo, wtPath, triggerBtn, { defaultLabel = '删除' } = {}) {
+  const localRepoDir = getLocalRepoDirForBranch(repo);
+  if (!localRepoDir || !wtPath) return;
+
+  const isArmedSame = worktreeArmedPath === wtPath;
+  if (!isArmedSame) {
+    clearWorktreeArm();
+    worktreeArmedPath = wtPath;
+    worktreeArmedForce = false;
+    renderBranchWorktrees();
+    renderBranchList();
+    worktreeArmTimer = setTimeout(() => {
+      clearWorktreeArm();
+      renderBranchWorktrees();
+      renderBranchList();
+    }, 4500);
+    return;
+  }
+
+  const useForce = worktreeArmedForce;
+  clearWorktreeArm();
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = useForce ? '强制删除中...' : '删除中...';
+  }
+  try {
+    const res = await callTool('yunxiao_app_remove_worktree', {
+      repoDir: localRepoDir,
+      worktreePath: wtPath,
+      force: useForce || undefined,
+    });
+    if (Array.isArray(res.worktrees)) {
+      state.branchWorktrees = res.worktrees;
+    } else {
+      state.branchWorktrees = state.branchWorktrees.filter((w) => w.path !== wtPath);
+    }
+    renderBranchWorktrees();
+    renderBranchList();
+    // Refresh local clone index in background so Repos tab stays in sync
+    void scanLocalClonedRepos({ forceRefresh: true });
+  } catch (err) {
+    if (err?.code === 'WORKTREE_DIRTY' && !useForce) {
+      worktreeArmedPath = wtPath;
+      worktreeArmedForce = true;
+      renderBranchWorktrees();
+      renderBranchList();
+      showErrorNotice(err.message);
+      worktreeArmTimer = setTimeout(() => {
+        clearWorktreeArm();
+        renderBranchWorktrees();
+        renderBranchList();
+      }, 6000);
+      return;
+    }
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = defaultLabel;
+    }
+    showErrorNotice(`删除 worktree 失败：${err.message}`);
+  }
+}
+
+export function renderBranchWorktrees() {
+  const card = $('branch-worktree-card');
+  const listEl = $('branch-worktree-list');
+  const subEl = $('branch-worktree-sub');
+  const toggleBtn = $('btn-toggle-worktrees');
+  if (!card || !listEl) return;
+
+  const repo = getRepoCatalog().find((r) => r.id === state.branchRepoId);
+  const worktrees =
+    state.branchWorktreesRepoId === state.branchRepoId ? state.branchWorktrees || [] : [];
+  const linked = worktrees.filter((w) => !w.isMain);
+
+  if (!repo || linked.length === 0) {
+    card.hidden = true;
+    listEl.innerHTML = '';
+    return;
+  }
+
+  card.hidden = false;
+  if (subEl) {
+    subEl.textContent = `共 ${worktrees.length} 个目录 · ${linked.length} 个附加工作树`;
+  }
+  if (toggleBtn) {
+    toggleBtn.textContent = state.branchWorktreesCollapsed ? '展开' : '收起';
+    toggleBtn.onclick = () => {
+      state.branchWorktreesCollapsed = !state.branchWorktreesCollapsed;
+      renderBranchWorktrees();
+    };
+  }
+
+  listEl.hidden = Boolean(state.branchWorktreesCollapsed);
+  if (state.branchWorktreesCollapsed) {
+    listEl.innerHTML = '';
+    return;
+  }
+
+  listEl.innerHTML = worktrees
+    .map((wt, idx) => {
+      const canRemove = !wt.isMain && !wt.isCurrentRepoDir;
+      const isArmed = worktreeArmedPath === wt.path;
+      const rmLabel = isArmed ? (worktreeArmedForce ? '确认强删?' : '确认删除?') : '删除';
+      const rmClass = isArmed ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm';
+      const branchDisplay = wt.branch || (wt.detached ? `detached (${wt.head || 'HEAD'})` : wt.head || '(未知)');
+      return `
+        <div class="pt-list-row">
+          <div class="pt-row-left">
+            <div class="pt-row-content">
+              <div class="pt-row-title">
+                <code>${escapeHtml(branchDisplay)}</code>
+                ${wt.isMain ? `<span class="pt-pill pt-pill-open">主目录</span>` : ''}
+                ${wt.isCurrentRepoDir ? `<span class="pt-pill pt-pill-info">当前工作区</span>` : ''}
+                ${wt.prunable ? `<span class="pt-pill pt-pill-warn">目录已失效</span>` : ''}
+                ${wt.locked ? `<span class="pt-pill pt-pill-warn">已锁定</span>` : ''}
+              </div>
+              <div class="pt-row-sub">
+                <span style="font-family:var(--mono);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px;" title="${escapeHtml(wt.path)}">${escapeHtml(wt.path)}</span>
+              </div>
+            </div>
+          </div>
+          <div class="pt-row-actions">
+            ${!wt.prunable ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-wt-open="${idx}" title="打开目录：${escapeHtml(wt.path)}">打开</button>` : ''}
+            ${
+              canRemove
+                ? `<button class="${rmClass}" type="button" data-wt-remove="${idx}" title="删除该 worktree 并释放其分支占用">${rmLabel}</button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('[data-wt-open]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const wt = worktrees[Number(btn.dataset.wtOpen)];
+      if (!wt?.path) return;
+      try {
+        await callTool('yunxiao_app_open_local_dir', { dirPath: wt.path });
+      } catch (err) {
+        showErrorNotice(err.message);
+      }
+    });
+  });
+
+  listEl.querySelectorAll('[data-wt-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wt = worktrees[Number(btn.dataset.wtRemove)];
+      if (wt?.path) void handleRemoveWorktreeClick(repo, wt.path, btn, { defaultLabel: '删除' });
+    });
+  });
+}
+
+export async function loadBranchWorktrees(repo) {
+  const reqRepoId = repo?.id || '';
+  const localRepoDir = getLocalRepoDirForBranch(repo);
+  if (!reqRepoId || !localRepoDir) {
+    state.branchWorktrees = [];
+    state.branchWorktreesRepoId = reqRepoId;
+    renderBranchWorktrees();
+    return;
+  }
+  try {
+    const res = await callTool('yunxiao_app_list_worktrees', { repoDir: localRepoDir });
+    if (state.branchRepoId !== reqRepoId) return;
+    state.branchWorktrees = res.worktrees || [];
+    state.branchWorktreesRepoId = reqRepoId;
+  } catch {
+    if (state.branchRepoId !== reqRepoId) return;
+    state.branchWorktrees = [];
+    state.branchWorktreesRepoId = reqRepoId;
+  }
+  renderBranchWorktrees();
+  if (!state.loading.branches && state.branches.length > 0) {
+    renderBranchList();
+  }
+}
+
 export function renderBranchList() {
   const container = $('branch-list');
   const subEl = $('branch-card-sub');
@@ -497,12 +698,22 @@ export function renderBranchList() {
   const currentBranch = getCurrentBranchForRepo(repo);
   const localRepoDir = getLocalRepoDirForBranch(repo);
   const defaultBranchName = getDefaultBranchName(repo, state.branches);
+  renderBranchWorktrees();
 
   container.innerHTML = state.branches
     .map((b, idx) => {
       const isCurrent = Boolean(b._isCurrent || (currentBranch && b.name === currentBranch));
       const isDefault = Boolean(b.defaultBranch || b.name === defaultBranchName);
-      const canCheckout = !isCurrent && Boolean(localRepoDir);
+      const occupiedWt = !isCurrent ? getOccupyingWorktreeForBranch(b.name) : null;
+      const canRemoveOccupied = Boolean(occupiedWt && !occupiedWt.isMain && !occupiedWt.isCurrentRepoDir);
+      const isArmedOccupied = Boolean(occupiedWt && worktreeArmedPath === occupiedWt.path);
+      const rmOccupiedLabel = isArmedOccupied
+        ? worktreeArmedForce
+          ? '确认强删?'
+          : '确认删除?'
+        : '删占用';
+      const rmOccupiedClass = isArmedOccupied ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm pt-btn-subtle';
+      const canCheckout = !isCurrent && Boolean(localRepoDir) && !occupiedWt;
       const canPush = isCurrent && !isDefault;
       const canCreateMr = !isDefault && !b._localOnly;
       const showDisabledCreateMr = !isDefault && Boolean(b._localOnly);
@@ -526,6 +737,7 @@ export function renderBranchList() {
               ${b._localOnly ? `<span class="pt-pill pt-pill-warn">仅本地</span>` : ''}
               ${isDefault ? `<span class="pt-pill pt-pill-open">默认</span>` : ''}
               ${b.protected ? `<span class="pt-pill pt-pill-warn">保护</span>` : ''}
+              ${occupiedWt ? `<span class="pt-pill pt-pill-warn" title="已被 worktree 占用：${escapeHtml(occupiedWt.path)}">Worktree 占用</span>` : ''}
             </div>
             <div class="pt-row-sub">
               ${subParts.join('')}
@@ -533,6 +745,11 @@ export function renderBranchList() {
           </div>
         </div>
         <div class="pt-row-actions">
+          ${
+            canRemoveOccupied
+              ? `<button class="${rmOccupiedClass}" type="button" data-branch-rm-wt="${idx}" title="删除占用此分支的 worktree（${escapeHtml(occupiedWt.path)}）后即可切换">${rmOccupiedLabel}</button>`
+              : ''
+          }
           ${
             canCheckout
               ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-branch-checkout="${idx}" title="在本地目录切换到此分支：${escapeHtml(localRepoDir)}">切换</button>`
@@ -555,6 +772,16 @@ export function renderBranchList() {
     `;
     })
     .join('');
+
+  container.querySelectorAll('[data-branch-rm-wt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const branch = state.branches[Number(btn.dataset.branchRmWt)];
+      const occupiedWt = getOccupyingWorktreeForBranch(branch?.name);
+      if (occupiedWt?.path) {
+        void handleRemoveWorktreeClick(repo, occupiedWt.path, btn, { defaultLabel: '删占用' });
+      }
+    });
+  });
 
   container.querySelectorAll('[data-branch-checkout]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -828,6 +1055,7 @@ export async function loadBranches(page = 1) {
 
     // Pin current local branch to the very top on page 1
     const repo = getRepoCatalog().find((r) => r.id === reqRepoId);
+    void loadBranchWorktrees(repo);
     const currentBranch = getCurrentBranchForRepo(repo);
     const q = state.branchSearch.trim().toLowerCase();
     const shouldPinCurrent =

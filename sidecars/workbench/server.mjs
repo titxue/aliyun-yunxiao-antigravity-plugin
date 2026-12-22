@@ -25,8 +25,10 @@ import {
   createClientFromConfig,
   getSafeConfigStatus,
   isPlaceholderToken,
+  listLocalWorktrees,
   openLocalDirectory,
   pushLocalFeatureBranch,
+  removeLocalWorktree,
   saveEnvConfig,
   scanLocalCodeupRepos,
 } from './yunxiao-client.mjs';
@@ -422,6 +424,50 @@ export function createWorkbenchServer() {
         return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appError(err);
+      }
+    }
+  );
+
+  // 4d4. App-only: List Git worktrees for a local repository
+  server.registerTool(
+    'yunxiao_app_list_worktrees',
+    {
+      title: '列出本地仓库 Git Worktree',
+      description: '内部工具：检测并列出本地仓库关联的所有 Git worktree 目录及检出分支。',
+      inputSchema: {
+        repoDir: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const result = await listLocalWorktrees(args);
+        return appResult({ ok: true, ...result }, `Found ${result.worktrees.length} worktrees`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 4d5. App-only: Safely remove a linked Git worktree
+  server.registerTool(
+    'yunxiao_app_remove_worktree',
+    {
+      title: '删除指定 Git Worktree',
+      description: '内部工具：安全删除附加的 Git worktree 目录以释放分支占用（禁止删除主目录与当前工作区）。',
+      inputSchema: {
+        repoDir: z.string(),
+        worktreePath: z.string(),
+        force: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const result = await removeLocalWorktree(args);
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appResult({ ok: false, error: err?.message || String(err), code: err?.code || '' }, err?.message || String(err));
       }
     }
   );
