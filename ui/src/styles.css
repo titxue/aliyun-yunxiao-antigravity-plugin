@@ -329,6 +329,76 @@ code {
 }
 .pt-context-chip-bar strong { color: var(--pt-fg); font-weight: 500; }
 
+/* Workspace context strip aligned with Powertools hairline card language */
+.pt-context-chip-bar.is-workspace {
+  padding: 7px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-card);
+  gap: 10px;
+}
+.pt-ws-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+.pt-ws-icon {
+  flex: none;
+  color: var(--pt-muted);
+  display: inline-flex;
+  align-items: center;
+}
+.pt-ws-repo {
+  color: var(--pt-fg);
+  font-weight: 500;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pt-ws-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-chip-bg);
+  color: var(--pt-fg-sec);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+.pt-ws-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.pt-ws-action-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--pt-muted);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.pt-ws-action-btn:hover {
+  color: var(--pt-fg);
+  background: var(--pt-hover);
+  border-color: var(--pt-border);
+}
+
 /* ==================== Powertools Metric Cards ==================== */
 .pt-metrics {
   display: grid;
