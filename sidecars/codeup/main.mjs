@@ -449,9 +449,12 @@ setInterval(() => {
       console.log(`[aliyun-yunxiao-sidecar] Backend updated (${path.basename(file)}), restarting...`);
       // Debounce 600ms so install.ps1 finishes copying all files before exit
       setTimeout(() => {
-        const forceTimer = setTimeout(() => process.exit(0), 1500);
-        forceTimer.unref();
-        Promise.resolve(app.close()).finally(() => process.exit(0));
+        // Keep-alive sockets can keep app.close() pending indefinitely; force exit after 300ms
+        setTimeout(() => process.exit(0), 300);
+        Promise.resolve()
+          .then(() => (typeof app.close === 'function' ? app.close() : undefined))
+          .catch(() => {})
+          .finally(() => process.exit(0));
       }, 600).unref();
       return;
     }
