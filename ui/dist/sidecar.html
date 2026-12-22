@@ -2389,20 +2389,21 @@ button.pt-pill-info:hover { filter: brightness(1.12); }
                 </svg>
                 <input id="mr-search" type="search" placeholder="搜索 MR 标题、分支..." />
               </div>
-
-              <button id="btn-new-mr" class="pt-btn pt-btn-subtle" type="button" title="新建合并请求">
-                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-                  <path d="M8 3.2v9.6M3.2 8h9.6"/>
-                </svg>
-                <span>新建 MR</span>
-              </button>
             </div>
 
             <!-- Powertools 12px Card Container for MR Rows -->
             <section id="mr-flat-card" class="pt-card">
               <div class="pt-card-head">
-                <h2 id="mr-card-heading">开启中的合并请求</h2>
-                <span id="mr-card-sub" class="pt-range-note">最近更新</span>
+                <div class="pt-toolbar" style="gap:8px;">
+                  <h2 id="mr-card-heading">开启中的合并请求</h2>
+                  <span id="mr-card-sub" class="pt-range-note">最近更新</span>
+                </div>
+                <button id="btn-new-mr" class="pt-btn pt-btn-sm pt-btn-subtle" type="button" title="新建合并请求">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <path d="M8 3.2v9.6M3.2 8h9.6"/>
+                  </svg>
+                  <span>新建 MR</span>
+                </button>
               </div>
               <div id="mr-list" class="pt-list-body"></div>
               <div id="mr-pagination" class="pt-pagination" hidden></div>
