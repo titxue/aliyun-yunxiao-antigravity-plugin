@@ -130,21 +130,33 @@ export function setActiveTab(tabName, { skipLoad = false } = {}) {
     actions.loadRepositories(1);
   } else if (tabName === 'branches' && state.selectedOrgId) {
     const catalog = getRepoCatalog();
+    const pickDefaultRepo = (list) => actions.findRepoMatchingLocalWorkspace?.(list) || list[0] || null;
     if (catalog.length === 0) {
       actions.loadAllRepositoriesForDropdowns().then(() => {
         const loaded = getRepoCatalog();
-        if (!state.branchRepoId && loaded[0]) {
-          state.branchRepoId = loaded[0].id;
+        const picked = pickDefaultRepo(loaded);
+        if (!state.branchRepoId && picked) {
+          state.branchRepoId = picked.id;
           $('branch-repo-select').value = state.branchRepoId;
           refreshPtSelect($('branch-repo-select'));
         }
         if (state.branchRepoId && state.branches.length === 0) actions.loadBranches(1);
       });
     } else {
-      if (!state.branchRepoId && catalog[0]) {
-        state.branchRepoId = catalog[0].id;
+      const workspaceRepo = actions.findRepoMatchingLocalWorkspace?.(catalog);
+      if (workspaceRepo && !state.branchRepoManuallySelected && String(state.branchRepoId) !== String(workspaceRepo.id)) {
+        state.branchRepoId = workspaceRepo.id;
+        state.branches = [];
+        state.branchPagination = null;
         $('branch-repo-select').value = state.branchRepoId;
         refreshPtSelect($('branch-repo-select'));
+      } else if (!state.branchRepoId) {
+        const picked = pickDefaultRepo(catalog);
+        if (picked) {
+          state.branchRepoId = picked.id;
+          $('branch-repo-select').value = state.branchRepoId;
+          refreshPtSelect($('branch-repo-select'));
+        }
       }
       if (state.branchRepoId && state.branches.length === 0) {
         actions.loadBranches(1);

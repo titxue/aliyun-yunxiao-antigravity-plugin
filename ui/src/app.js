@@ -51,12 +51,14 @@ import {
 import {
   canFilterReposLocally,
   ensureMyRelatedReposLoaded,
+  findRepoMatchingLocalWorkspace,
   loadAllRepositoriesForDropdowns,
   loadBranches,
   loadRepositories,
   renderBranchList,
   renderRepoList,
   scanLocalClonedRepos,
+  syncBranchRepoToWorkspace,
   syncCloneControlsFromConfig,
   syncRepoDropdowns,
 } from './views/repos.js';
@@ -95,6 +97,7 @@ Object.assign(actions, {
   renderBranchList,
   syncCloneControlsFromConfig,
   syncRepoDropdowns,
+  findRepoMatchingLocalWorkspace,
   loadAllRepositoriesForDropdowns,
   loadRepositories,
   loadBranches,
@@ -439,7 +442,8 @@ function bindEvents() {
 
   $('branch-repo-select').addEventListener('change', (e) => {
     state.branchRepoId = e.target.value;
-    loadBranches();
+    state.branchRepoManuallySelected = true;
+    loadBranches(1);
   });
 
   let branchSearchTimer = null;
@@ -875,8 +879,14 @@ async function init() {
           state.selectedOrgId &&
           (!bootstrap?.selectedOrgId || bootstrap.selectedOrgId === state.selectedOrgId)
         ) {
+          const prevKey = `${state.localRepo?.repoFullPath || ''}:${state.localRepo?.currentBranch || ''}`;
           state.localRepo = bootstrap?.localRepo || null;
+          const nextKey = `${state.localRepo?.repoFullPath || ''}:${state.localRepo?.currentBranch || ''}`;
           renderHeader();
+          if (prevKey !== nextKey && state.localRepo?.isCodeup) {
+            state.branchRepoManuallySelected = false;
+            syncBranchRepoToWorkspace({ force: true, reloadIfActive: true });
+          }
           return;
         }
         await hydrateFromBootstrap(bootstrap);

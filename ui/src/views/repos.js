@@ -400,6 +400,7 @@ export function renderRepoList() {
     btn.addEventListener('click', () => {
       const repo = visibleRepos[Number(btn.dataset.repoBranches)];
       state.branchRepoId = repo.id;
+      state.branchRepoManuallySelected = true;
       $('branch-repo-select').value = repo.id;
       refreshPtSelect($('branch-repo-select'));
       actions.setActiveTab('branches');
@@ -612,13 +613,48 @@ export function syncRepoDropdowns() {
   refreshPtSelect(newMrRepo);
 }
 
-function matchLocalRepoDefaultBranchSelect(repos) {
-  if (!state.localRepo?.isCodeup || state.branchRepoId) return;
-  const matched = (repos || []).find(
-    (r) =>
-      r.pathWithNamespace?.endsWith(state.localRepo.repoFullPath) ||
-      r.name === state.localRepo.repoName
+export function findRepoMatchingLocalWorkspace(repos = getRepoCatalog()) {
+  if (!state.localRepo?.isCodeup) return null;
+  const localFull = String(state.localRepo.repoFullPath || '').toLowerCase();
+  const localName = String(state.localRepo.repoName || '').toLowerCase();
+  return (
+    (repos || []).find((r) => {
+      const cleanPath = stripOrgPrefix(r.pathWithNamespace || '', state.selectedOrgId).toLowerCase();
+      if (localFull && cleanPath && (cleanPath === localFull || cleanPath.endsWith(`/${localFull}`))) {
+        return true;
+      }
+      return Boolean(localName && String(r.name || '').toLowerCase() === localName);
+    }) || null
   );
+}
+
+export function syncBranchRepoToWorkspace({ force = false, reloadIfActive = false } = {}) {
+  const matched = findRepoMatchingLocalWorkspace(getRepoCatalog());
+  if (!matched) return false;
+  if (!force && state.branchRepoId && state.branchRepoManuallySelected) {
+    return false;
+  }
+  const changed = String(state.branchRepoId) !== String(matched.id);
+  state.branchRepoId = matched.id;
+  const selectEl = $('branch-repo-select');
+  if (selectEl) {
+    selectEl.value = matched.id;
+    refreshPtSelect(selectEl);
+  }
+  if (changed) {
+    state.branches = [];
+    state.branchPagination = null;
+  }
+  if (reloadIfActive && state.activeTab === 'branches') {
+    void loadBranches(1);
+  }
+  return true;
+}
+
+function matchLocalRepoDefaultBranchSelect(repos) {
+  if (!state.localRepo?.isCodeup) return;
+  if (state.branchRepoId && state.branchRepoManuallySelected) return;
+  const matched = findRepoMatchingLocalWorkspace(repos);
   if (matched) {
     state.branchRepoId = matched.id;
     $('branch-repo-select').value = matched.id;

@@ -68,6 +68,7 @@ export const state = {
   localReposLoadedOrgId: '',
   localReposScanning: false,
   branchRepoId: '',
+  branchRepoManuallySelected: false,
   branchSearch: '',
   branchPage: 1,
   branchPerPage: 30,
