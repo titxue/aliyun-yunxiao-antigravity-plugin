@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  checkoutLocalBranch,
   clearApiCaches,
   cloneOrPullRepository,
   createClientFromConfig,
@@ -396,6 +397,28 @@ export function createWorkbenchServer() {
     async (args = {}) => {
       try {
         const result = await pushLocalFeatureBranch(args);
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 4d3. App-only: Checkout a local or remote branch safely in local repo
+  server.registerTool(
+    'yunxiao_app_checkout_branch',
+    {
+      title: '切换本地仓库分支',
+      description: '内部工具：安全切换本地仓库到指定分支（存在未提交修改时拒绝覆盖；远端分支自动 fetch 并建跟踪分支）。',
+      inputSchema: {
+        repoDir: z.string(),
+        branch: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const result = await checkoutLocalBranch(args);
         return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appError(err);

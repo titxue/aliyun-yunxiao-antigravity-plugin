@@ -755,6 +755,71 @@ export async function pushLocalFeatureBranch({ repoDir = '', branch = '' } = {})
   }
 }
 
+/**
+ * Safely checkout a local or remote branch in an existing local Git repository.
+ * Refuses to overwrite uncommitted tracked changes; fetches remote branch if not present locally.
+ */
+export async function checkoutLocalBranch({ repoDir = '', branch = '' } = {}) {
+  const cleanBranch = String(branch || '').trim();
+  if (!cleanBranch || cleanBranch.startsWith('-') || /\s/.test(cleanBranch)) {
+    throw new Error('分支名称无效。');
+  }
+  const resolved = path.resolve(expandHomePath(repoDir));
+  if (!resolved || !fs.existsSync(path.join(resolved, '.git'))) {
+    throw new Error(`未找到有效的本地 Git 仓库目录：${resolved || '(空)'}`);
+  }
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  const runGit = async (args, timeout = 45000) => {
+    try {
+      return await execFileAsync('git', args, {
+        cwd: resolved,
+        env: gitEnv,
+        windowsHide: true,
+        timeout,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+    } catch (err) {
+      const detail = String(err?.stderr || err?.stdout || err?.message || '').trim();
+      const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || 'git 命令执行失败';
+      throw new Error(firstLine.slice(0, 260));
+    }
+  };
+
+  // Protect uncommitted tracked changes before switching branches
+  const { stdout: dirtyOut } = await runGit(['status', '--porcelain', '--untracked-files=no'], 10000);
+  if (dirtyOut.trim()) {
+    throw new Error('当前本地仓库存在未提交的修改，请先 commit 或 stash 后再切换分支。');
+  }
+
+  let hasLocalRef = false;
+  try {
+    await execFileAsync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${cleanBranch}`], {
+      cwd: resolved,
+      env: gitEnv,
+      windowsHide: true,
+      timeout: 10000,
+    });
+    hasLocalRef = true;
+  } catch {
+    hasLocalRef = false;
+  }
+
+  if (hasLocalRef) {
+    await runGit(['checkout', cleanBranch], 20000);
+  } else {
+    // Ensure remote tracking ref exists locally before creating tracking branch
+    await runGit(['fetch', 'origin', cleanBranch], 60000);
+    await runGit(['checkout', '-b', cleanBranch, '--track', `origin/${cleanBranch}`], 20000);
+  }
+
+  localCodeupScanCache.clear();
+  return {
+    branch: cleanBranch,
+    repoDir: resolved,
+    message: `已切换到分支 ${cleanBranch}`,
+  };
+}
+
 function unwrapArray(data) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data.result)) return data.result;

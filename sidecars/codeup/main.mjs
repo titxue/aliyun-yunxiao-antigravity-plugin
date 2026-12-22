@@ -14,6 +14,7 @@ import { startSidebar } from './sidebar.mjs';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  checkoutLocalBranch,
   clearApiCaches,
   cloneOrPullRepository,
   createClientFromConfig,
@@ -224,6 +225,11 @@ app.api('/api/yunxiao_app_open_local_dir', async (data = {}) => {
 
 app.api('/api/yunxiao_app_push_branch', async (data = {}) => {
   const result = await pushLocalFeatureBranch(data);
+  return { ok: true, ...result };
+});
+
+app.api('/api/yunxiao_app_checkout_branch', async (data = {}) => {
+  const result = await checkoutLocalBranch(data);
   return { ok: true, ...result };
 });
 

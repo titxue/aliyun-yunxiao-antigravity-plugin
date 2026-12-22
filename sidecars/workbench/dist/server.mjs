@@ -22460,6 +22460,60 @@ async function pushLocalFeatureBranch({ repoDir = "", branch = "" } = {}) {
     throw new Error(firstLine.slice(0, 260));
   }
 }
+async function checkoutLocalBranch({ repoDir = "", branch = "" } = {}) {
+  const cleanBranch = String(branch || "").trim();
+  if (!cleanBranch || cleanBranch.startsWith("-") || /\s/.test(cleanBranch)) {
+    throw new Error("\u5206\u652F\u540D\u79F0\u65E0\u6548\u3002");
+  }
+  const resolved = path2.resolve(expandHomePath(repoDir));
+  if (!resolved || !fs2.existsSync(path2.join(resolved, ".git"))) {
+    throw new Error(`\u672A\u627E\u5230\u6709\u6548\u7684\u672C\u5730 Git \u4ED3\u5E93\u76EE\u5F55\uFF1A${resolved || "(\u7A7A)"}`);
+  }
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const runGit2 = async (args, timeout = 45e3) => {
+    try {
+      return await execFileAsync("git", args, {
+        cwd: resolved,
+        env: gitEnv,
+        windowsHide: true,
+        timeout,
+        maxBuffer: 2 * 1024 * 1024
+      });
+    } catch (err) {
+      const detail = String(err?.stderr || err?.stdout || err?.message || "").trim();
+      const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || "git \u547D\u4EE4\u6267\u884C\u5931\u8D25";
+      throw new Error(firstLine.slice(0, 260));
+    }
+  };
+  const { stdout: dirtyOut } = await runGit2(["status", "--porcelain", "--untracked-files=no"], 1e4);
+  if (dirtyOut.trim()) {
+    throw new Error("\u5F53\u524D\u672C\u5730\u4ED3\u5E93\u5B58\u5728\u672A\u63D0\u4EA4\u7684\u4FEE\u6539\uFF0C\u8BF7\u5148 commit \u6216 stash \u540E\u518D\u5207\u6362\u5206\u652F\u3002");
+  }
+  let hasLocalRef = false;
+  try {
+    await execFileAsync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${cleanBranch}`], {
+      cwd: resolved,
+      env: gitEnv,
+      windowsHide: true,
+      timeout: 1e4
+    });
+    hasLocalRef = true;
+  } catch {
+    hasLocalRef = false;
+  }
+  if (hasLocalRef) {
+    await runGit2(["checkout", cleanBranch], 2e4);
+  } else {
+    await runGit2(["fetch", "origin", cleanBranch], 6e4);
+    await runGit2(["checkout", "-b", cleanBranch, "--track", `origin/${cleanBranch}`], 2e4);
+  }
+  localCodeupScanCache.clear();
+  return {
+    branch: cleanBranch,
+    repoDir: resolved,
+    message: `\u5DF2\u5207\u6362\u5230\u5206\u652F ${cleanBranch}`
+  };
+}
 function unwrapArray(data) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data.result)) return data.result;
@@ -24733,6 +24787,26 @@ function createWorkbenchServer() {
     async (args = {}) => {
       try {
         const result = await pushLocalFeatureBranch(args);
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_checkout_branch",
+    {
+      title: "\u5207\u6362\u672C\u5730\u4ED3\u5E93\u5206\u652F",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5B89\u5168\u5207\u6362\u672C\u5730\u4ED3\u5E93\u5230\u6307\u5B9A\u5206\u652F\uFF08\u5B58\u5728\u672A\u63D0\u4EA4\u4FEE\u6539\u65F6\u62D2\u7EDD\u8986\u76D6\uFF1B\u8FDC\u7AEF\u5206\u652F\u81EA\u52A8 fetch \u5E76\u5EFA\u8DDF\u8E2A\u5206\u652F\uFF09\u3002",
+      inputSchema: {
+        repoDir: external_exports.string(),
+        branch: external_exports.string()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const result = await checkoutLocalBranch(args);
         return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appError(err);

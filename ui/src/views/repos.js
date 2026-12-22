@@ -495,12 +495,14 @@ export function renderBranchList() {
 
   const repo = getRepoCatalog().find((r) => r.id === state.branchRepoId);
   const currentBranch = getCurrentBranchForRepo(repo);
+  const localRepoDir = getLocalRepoDirForBranch(repo);
   const defaultBranchName = getDefaultBranchName(repo, state.branches);
 
   container.innerHTML = state.branches
     .map((b, idx) => {
       const isCurrent = Boolean(b._isCurrent || (currentBranch && b.name === currentBranch));
       const isDefault = Boolean(b.defaultBranch || b.name === defaultBranchName);
+      const canCheckout = !isCurrent && Boolean(localRepoDir);
       const canPush = isCurrent && !isDefault;
       const canCreateMr = !isDefault && !b._localOnly;
       const showDisabledCreateMr = !isDefault && Boolean(b._localOnly);
@@ -532,6 +534,11 @@ export function renderBranchList() {
         </div>
         <div class="pt-row-actions">
           ${
+            canCheckout
+              ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-branch-checkout="${idx}" title="在本地目录切换到此分支：${escapeHtml(localRepoDir)}">切换</button>`
+              : ''
+          }
+          ${
             canPush
               ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-branch-push="${idx}" title="推送当前本地分支到 origin">推送</button>`
               : ''
@@ -548,6 +555,34 @@ export function renderBranchList() {
     `;
     })
     .join('');
+
+  container.querySelectorAll('[data-branch-checkout]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const branch = state.branches[Number(btn.dataset.branchCheckout)];
+      if (!branch?.name || !localRepoDir) return;
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '切换中...';
+      try {
+        await callTool('yunxiao_app_checkout_branch', { repoDir: localRepoDir, branch: branch.name });
+        // Update active workspace banner & local clone index immediately
+        if (state.localRepo?.isCodeup && findRepoMatchingLocalWorkspace([repo])) {
+          state.localRepo = { ...state.localRepo, currentBranch: branch.name };
+          actions.renderHeader?.();
+        }
+        const localClone = findLocalCloneForRepo(repo);
+        if (localClone) {
+          localClone.branch = branch.name;
+          renderRepoList();
+        }
+        await loadBranches(1);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        showErrorNotice(`切换分支失败：${err.message}`);
+      }
+    });
+  });
 
   container.querySelectorAll('[data-branch-mr]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -772,13 +807,16 @@ export async function loadBranches(page = 1) {
   state.loading.branches = true;
   renderBranchList();
   try {
-    const res = await callTool('yunxiao_app_list_branches', {
-      orgId: reqOrgId,
-      repositoryId: reqRepoId,
-      search: state.branchSearch || undefined,
-      page: targetPage,
-      perPage: state.branchPerPage,
-    });
+    const [, res] = await Promise.all([
+      state.localReposLoadedOrgId !== reqOrgId ? scanLocalClonedRepos() : Promise.resolve(),
+      callTool('yunxiao_app_list_branches', {
+        orgId: reqOrgId,
+        repositoryId: reqRepoId,
+        search: state.branchSearch || undefined,
+        page: targetPage,
+        perPage: state.branchPerPage,
+      }),
+    ]);
     if (state.selectedOrgId !== reqOrgId || state.branchRepoId !== reqRepoId) return;
 
     // Sort by latest commit date descending as client-side guarantee
