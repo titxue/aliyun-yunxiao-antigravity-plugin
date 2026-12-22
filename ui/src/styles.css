@@ -331,7 +331,7 @@ code {
 
 /* Workspace context strip aligned with Powertools hairline card language */
 .pt-context-chip-bar.is-workspace {
-  padding: 7px 12px;
+  padding: 7px 11px 7px 12px;
   border-radius: 12px;
   border: 1px solid var(--pt-border);
   background: var(--pt-card);
@@ -340,8 +340,9 @@ code {
 .pt-ws-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
+  flex: 1;
   overflow: hidden;
 }
 .pt-ws-icon {
@@ -357,46 +358,100 @@ code {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex-shrink: 1;
+  min-width: 0;
 }
 .pt-ws-branch {
+  appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 7px;
-  border-radius: 6px;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 9999px;
   border: 1px solid var(--pt-border);
-  background: var(--pt-chip-bg);
+  background: color-mix(in srgb, var(--pt-sec) 78%, transparent);
   color: var(--pt-fg-sec);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: inherit;
+  font-family: var(--mono);
   font-size: 11px;
-  line-height: 1.5;
-  white-space: nowrap;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 240px;
+  flex-shrink: 1;
+  transition: background-color var(--pt-motion-fast) ease, color var(--pt-motion-fast) ease, border-color var(--pt-motion-fast) ease;
+}
+.pt-ws-branch svg {
+  flex: none;
+  color: var(--pt-muted);
+  transition: color var(--pt-motion-fast) ease;
+}
+.pt-ws-branch-text {
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 240px;
+  white-space: nowrap;
+  min-width: 0;
+}
+.pt-ws-branch:hover {
+  background: var(--pt-sec);
+  border-color: var(--pt-border-strong);
+  color: var(--pt-fg);
+}
+.pt-ws-branch:hover svg {
+  color: var(--pt-fg);
 }
 .pt-ws-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex: none;
 }
 .pt-ws-action-btn {
   appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--pt-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--pt-border);
+  background: color-mix(in srgb, var(--pt-sec) 36%, var(--pt-card));
+  color: var(--pt-fg-sec);
   font: inherit;
   font-size: 11.5px;
-  padding: 2px 7px;
-  border-radius: 6px;
+  font-weight: 500;
   cursor: pointer;
-  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--pt-motion-fast) ease, color var(--pt-motion-fast) ease, border-color var(--pt-motion-fast) ease;
 }
 .pt-ws-action-btn:hover {
   color: var(--pt-fg);
-  background: var(--pt-hover);
-  border-color: var(--pt-border);
+  background: var(--pt-sec);
+  border-color: var(--pt-border-strong);
+}
+.pt-ws-icon-btn {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1px solid var(--pt-border);
+  background: color-mix(in srgb, var(--pt-sec) 36%, var(--pt-card));
+  color: var(--pt-muted);
+  cursor: pointer;
+  transition: background-color var(--pt-motion-fast) ease, color var(--pt-motion-fast) ease, border-color var(--pt-motion-fast) ease;
+}
+.pt-ws-icon-btn:hover {
+  color: var(--pt-fg);
+  background: var(--pt-sec);
+  border-color: var(--pt-border-strong);
+}
+.pt-ws-branch:focus-visible,
+.pt-ws-action-btn:focus-visible,
+.pt-ws-icon-btn:focus-visible {
+  outline: 2px solid var(--pt-primary);
+  outline-offset: 1px;
 }
 
 /* ==================== Powertools Metric Cards ==================== */

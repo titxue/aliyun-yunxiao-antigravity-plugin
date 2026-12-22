@@ -98,6 +98,7 @@ Object.assign(actions, {
   syncCloneControlsFromConfig,
   syncRepoDropdowns,
   findRepoMatchingLocalWorkspace,
+  syncBranchRepoToWorkspace,
   loadAllRepositoriesForDropdowns,
   loadRepositories,
   loadBranches,

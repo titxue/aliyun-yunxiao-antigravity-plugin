@@ -47,37 +47,56 @@ export function renderHeader() {
   const banner = $('local-repo-banner');
   if (state.localRepo?.isCodeup) {
     const r = state.localRepo;
+    const branchSvg = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.1-1.6 3.2-7 3.2"/></svg>`;
+    const extLinkSvg = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7 9"/><path d="M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.3"/></svg>`;
     banner.className = 'pt-context-chip-bar is-workspace';
     banner.innerHTML = `
       <div class="pt-ws-left">
         <span class="pt-ws-icon" title="当前工作区仓库" aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.25 1.5h4.75a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z"/>
           </svg>
         </span>
         <span class="pt-ws-repo" title="${escapeHtml(r.repoFullPath || r.repoName)}">${escapeHtml(r.repoName || r.repoFullPath)}</span>
         ${
           r.currentBranch
-            ? `<span class="pt-ws-branch" title="当前分支：${escapeHtml(r.currentBranch)}">
-                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="5" cy="3.5" r="1.5"/><circle cx="5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/>
-                  <path d="M5 5v6M11.5 7.5c0 2-1.5 3-6.5 3"/>
-                </svg>
-                ${escapeHtml(r.currentBranch)}
-              </span>`
+            ? `<button class="pt-ws-branch" type="button" id="btn-ws-branch-chip" title="当前分支：${escapeHtml(r.currentBranch)}（点击查看分支列表）">
+                ${branchSvg}
+                <span class="pt-ws-branch-text">${escapeHtml(r.currentBranch)}</span>
+              </button>`
             : ''
         }
       </div>
       <div class="pt-ws-actions">
-        <button class="pt-ws-action-btn" type="button" id="btn-ws-jump-branches" title="查看当前仓库分支">分支</button>
-        ${r.webUrl ? `<button class="pt-ws-action-btn" type="button" id="btn-open-local-repo" title="在 Codeup 打开仓库">↗</button>` : ''}
+        <button class="pt-ws-action-btn" type="button" id="btn-ws-jump-branches" title="切换到当前工作区仓库的分支列表">分支</button>
+        ${r.webUrl ? `<button class="pt-ws-icon-btn" type="button" id="btn-open-local-repo" title="在 Codeup 打开仓库" aria-label="在 Codeup 打开仓库">${extLinkSvg}</button>` : ''}
       </div>
     `;
     banner.hidden = false;
-    $('btn-ws-jump-branches')?.addEventListener('click', () => {
+    const jumpToWorkspaceBranches = async () => {
       state.branchRepoManuallySelected = false;
-      setActiveTab('branches');
-    });
+      if (state.branchSearch) {
+        state.branchSearch = '';
+        const searchInput = $('branch-search');
+        if (searchInput) searchInput.value = '';
+      }
+      setActiveTab('branches', { skipLoad: true });
+      if (getRepoCatalog().length === 0) {
+        await actions.loadAllRepositoriesForDropdowns();
+      }
+      const synced = actions.syncBranchRepoToWorkspace?.({ force: true, reloadIfActive: true });
+      if (!synced) {
+        const catalog = getRepoCatalog();
+        if (!state.branchRepoId && catalog[0]) {
+          state.branchRepoId = catalog[0].id;
+          $('branch-repo-select').value = state.branchRepoId;
+          refreshPtSelect($('branch-repo-select'));
+        }
+        if (state.branchRepoId) void actions.loadBranches(1);
+      }
+    };
+    $('btn-ws-jump-branches')?.addEventListener('click', () => void jumpToWorkspaceBranches());
+    $('btn-ws-branch-chip')?.addEventListener('click', () => void jumpToWorkspaceBranches());
     $('btn-open-local-repo')?.addEventListener('click', () => openExternal(r.webUrl));
   } else {
     banner.hidden = true;

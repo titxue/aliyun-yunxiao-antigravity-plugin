@@ -361,7 +361,7 @@ export function renderRepoList() {
           ${cloneActions}
           <button class="pt-btn pt-btn-sm" type="button" data-repo-mrs="${idx}">MR</button>
           <button class="pt-btn pt-btn-sm" type="button" data-repo-branches="${idx}">分支</button>
-          ${repo.webUrl ? `<button class="pt-btn pt-btn-sm pt-btn-ghost" type="button" data-repo-open="${idx}" title="在 Codeup 打开">↗</button>` : ''}
+          ${repo.webUrl ? `<button class="pt-ws-icon-btn" type="button" data-repo-open="${idx}" title="在 Codeup 打开" aria-label="在 Codeup 打开"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7 9"/><path d="M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.3"/></svg></button>` : ''}
         </div>
       </div>
     `;
