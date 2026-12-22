@@ -717,6 +717,44 @@ export function openLocalDirectory(dirPath) {
   return resolved;
 }
 
+const PROTECTED_PUSH_BRANCH_RE = /^(main|master|prod|production|release\/.+)$/i;
+
+/**
+ * Safely push a local feature branch to origin (`git push -u origin <branch>`).
+ * Strictly refuses protected branches and never uses --force.
+ */
+export async function pushLocalFeatureBranch({ repoDir = '', branch = '' } = {}) {
+  const cleanBranch = String(branch || '').trim();
+  if (!cleanBranch || cleanBranch.startsWith('-') || /\s/.test(cleanBranch)) {
+    throw new Error('分支名称无效。');
+  }
+  if (PROTECTED_PUSH_BRANCH_RE.test(cleanBranch)) {
+    throw new Error(`安全保护：禁止通过快捷按钮直接推送保护分支 ${cleanBranch}。`);
+  }
+  const resolved = path.resolve(expandHomePath(repoDir));
+  if (!resolved || !fs.existsSync(path.join(resolved, '.git'))) {
+    throw new Error(`未找到有效的本地 Git 仓库目录：${resolved || '(空)'}`);
+  }
+  try {
+    await execFileAsync('git', ['push', '-u', 'origin', cleanBranch], {
+      cwd: resolved,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      windowsHide: true,
+      timeout: 60000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return {
+      branch: cleanBranch,
+      repoDir: resolved,
+      message: `已推送分支 ${cleanBranch} 到 origin`,
+    };
+  } catch (err) {
+    const detail = String(err?.stderr || err?.stdout || err?.message || '').trim();
+    const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || 'git push 执行失败';
+    throw new Error(firstLine.slice(0, 260));
+  }
+}
+
 function unwrapArray(data) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data.result)) return data.result;

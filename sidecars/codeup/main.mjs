@@ -20,6 +20,7 @@ import {
   getSafeConfigStatus,
   isPlaceholderToken,
   openLocalDirectory,
+  pushLocalFeatureBranch,
   saveEnvConfig,
   scanLocalCodeupRepos,
 } from '../workbench/yunxiao-client.mjs';
@@ -219,6 +220,11 @@ app.api('/api/yunxiao_app_clone_repository', async (data = {}) => {
 app.api('/api/yunxiao_app_open_local_dir', async (data = {}) => {
   const openedPath = openLocalDirectory(data.dirPath);
   return { ok: true, openedPath };
+});
+
+app.api('/api/yunxiao_app_push_branch', async (data = {}) => {
+  const result = await pushLocalFeatureBranch(data);
+  return { ok: true, ...result };
 });
 
 app.api('/api/yunxiao_app_scan_local_repos', async (data = {}) => {

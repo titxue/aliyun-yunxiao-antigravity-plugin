@@ -416,6 +416,22 @@ export function renderRepoList() {
   renderPaginationBar('repo-pagination', activePagination, onRepoPageChange, false);
 }
 
+function getLocalRepoDirForBranch(repo) {
+  if (!repo) return '';
+  if (state.localRepo?.isCodeup && state.localRepo.repoRoot) {
+    const cleanRepoPath = stripOrgPrefix(repo.pathWithNamespace || '', state.selectedOrgId).toLowerCase();
+    const localFull = String(state.localRepo.repoFullPath || '').toLowerCase();
+    const localName = String(state.localRepo.repoName || '').toLowerCase();
+    if (
+      (localFull && cleanRepoPath && (cleanRepoPath === localFull || cleanRepoPath.endsWith(`/${localFull}`))) ||
+      (localName && String(repo.name || '').toLowerCase() === localName)
+    ) {
+      return String(state.localRepo.repoRoot).trim();
+    }
+  }
+  return String(findLocalCloneForRepo(repo)?.path || '').trim();
+}
+
 function getCurrentBranchForRepo(repo) {
   if (!repo) return '';
   if (state.localRepo?.isCodeup && state.localRepo.currentBranch) {
@@ -485,6 +501,7 @@ export function renderBranchList() {
       const isCurrent = Boolean(b._isCurrent || (currentBranch && b.name === currentBranch));
       const isDefault = Boolean(b.defaultBranch || b.name === defaultBranchName);
       const canCreateMr = !isDefault && !b._localOnly;
+      const canPushAndCreateMr = !isDefault && Boolean(b._localOnly);
       const subParts = b._localOnly
         ? [`<span>当前本地工作区分支，尚未推送到远端</span>`]
         : [
@@ -515,7 +532,9 @@ export function renderBranchList() {
           ${
             canCreateMr
               ? `<button class="pt-btn pt-btn-sm" type="button" data-branch-mr="${idx}">创建 MR</button>`
-              : ''
+              : canPushAndCreateMr
+                ? `<button class="pt-btn pt-btn-sm pt-btn-primary" type="button" data-branch-push-mr="${idx}" title="先将当前分支推送到 origin，再打开创建 MR 弹窗">推送并创建 MR</button>`
+                : ''
           }
         </div>
       </div>
@@ -531,6 +550,34 @@ export function renderBranchList() {
         sourceBranch: branch.name,
         targetBranch: defaultBranchName,
       });
+    });
+  });
+
+  container.querySelectorAll('[data-branch-push-mr]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const branch = state.branches[Number(btn.dataset.branchPushMr)];
+      const repoDir = getLocalRepoDirForBranch(repo);
+      if (!branch?.name) return;
+      if (!repoDir) {
+        showErrorNotice('未找到该仓库的本地目录，请先在终端执行 git push 后再创建 MR。');
+        return;
+      }
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '推送中...';
+      try {
+        await callTool('yunxiao_app_push_branch', { repoDir, branch: branch.name });
+        await loadBranches(1);
+        actions.openCreateMrModal({
+          repoId: state.branchRepoId,
+          sourceBranch: branch.name,
+          targetBranch: defaultBranchName,
+        });
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        showErrorNotice(`推送分支失败：${err.message}`);
+      }
     });
   });
 

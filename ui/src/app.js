@@ -446,7 +446,15 @@ function bindEvents() {
   $('branch-search').addEventListener('input', (e) => {
     state.branchSearch = e.target.value.trim();
     clearTimeout(branchSearchTimer);
-    branchSearchTimer = setTimeout(() => loadBranches(), 300);
+    branchSearchTimer = setTimeout(() => loadBranches(1), 200);
+  });
+  $('branch-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(branchSearchTimer);
+      state.branchSearch = e.currentTarget.value.trim();
+      loadBranches(1);
+    }
   });
 
   document.querySelectorAll('[data-close-drawer]').forEach((el) => {

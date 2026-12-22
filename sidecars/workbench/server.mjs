@@ -25,6 +25,7 @@ import {
   getSafeConfigStatus,
   isPlaceholderToken,
   openLocalDirectory,
+  pushLocalFeatureBranch,
   saveEnvConfig,
   scanLocalCodeupRepos,
 } from './yunxiao-client.mjs';
@@ -374,6 +375,28 @@ export function createWorkbenchServer() {
       try {
         const openedPath = openLocalDirectory(args.dirPath);
         return appResult({ ok: true, openedPath }, `已打开 ${openedPath}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+
+  // 4d2. App-only: Push local feature branch to origin before creating MR
+  server.registerTool(
+    'yunxiao_app_push_branch',
+    {
+      title: '推送本地特性分支到远端',
+      description: '内部工具：将未推送的本地特性分支安全推送到 origin（禁止强推与保护分支）。',
+      inputSchema: {
+        repoDir: z.string(),
+        branch: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const result = await pushLocalFeatureBranch(args);
+        return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appError(err);
       }

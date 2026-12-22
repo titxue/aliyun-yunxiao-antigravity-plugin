@@ -22428,6 +22428,38 @@ function openLocalDirectory(dirPath) {
   child.unref();
   return resolved;
 }
+var PROTECTED_PUSH_BRANCH_RE = /^(main|master|prod|production|release\/.+)$/i;
+async function pushLocalFeatureBranch({ repoDir = "", branch = "" } = {}) {
+  const cleanBranch = String(branch || "").trim();
+  if (!cleanBranch || cleanBranch.startsWith("-") || /\s/.test(cleanBranch)) {
+    throw new Error("\u5206\u652F\u540D\u79F0\u65E0\u6548\u3002");
+  }
+  if (PROTECTED_PUSH_BRANCH_RE.test(cleanBranch)) {
+    throw new Error(`\u5B89\u5168\u4FDD\u62A4\uFF1A\u7981\u6B62\u901A\u8FC7\u5FEB\u6377\u6309\u94AE\u76F4\u63A5\u63A8\u9001\u4FDD\u62A4\u5206\u652F ${cleanBranch}\u3002`);
+  }
+  const resolved = path2.resolve(expandHomePath(repoDir));
+  if (!resolved || !fs2.existsSync(path2.join(resolved, ".git"))) {
+    throw new Error(`\u672A\u627E\u5230\u6709\u6548\u7684\u672C\u5730 Git \u4ED3\u5E93\u76EE\u5F55\uFF1A${resolved || "(\u7A7A)"}`);
+  }
+  try {
+    await execFileAsync("git", ["push", "-u", "origin", cleanBranch], {
+      cwd: resolved,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      windowsHide: true,
+      timeout: 6e4,
+      maxBuffer: 2 * 1024 * 1024
+    });
+    return {
+      branch: cleanBranch,
+      repoDir: resolved,
+      message: `\u5DF2\u63A8\u9001\u5206\u652F ${cleanBranch} \u5230 origin`
+    };
+  } catch (err) {
+    const detail = String(err?.stderr || err?.stdout || err?.message || "").trim();
+    const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || "git push \u6267\u884C\u5931\u8D25";
+    throw new Error(firstLine.slice(0, 260));
+  }
+}
 function unwrapArray(data) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data.result)) return data.result;
@@ -24666,6 +24698,26 @@ function createWorkbenchServer() {
       try {
         const openedPath = openLocalDirectory(args.dirPath);
         return appResult({ ok: true, openedPath }, `\u5DF2\u6253\u5F00 ${openedPath}`);
+      } catch (err) {
+        return appError(err);
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_push_branch",
+    {
+      title: "\u63A8\u9001\u672C\u5730\u7279\u6027\u5206\u652F\u5230\u8FDC\u7AEF",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u5C06\u672A\u63A8\u9001\u7684\u672C\u5730\u7279\u6027\u5206\u652F\u5B89\u5168\u63A8\u9001\u5230 origin\uFF08\u7981\u6B62\u5F3A\u63A8\u4E0E\u4FDD\u62A4\u5206\u652F\uFF09\u3002",
+      inputSchema: {
+        repoDir: external_exports.string(),
+        branch: external_exports.string()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const result = await pushLocalFeatureBranch(args);
+        return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appError(err);
       }
