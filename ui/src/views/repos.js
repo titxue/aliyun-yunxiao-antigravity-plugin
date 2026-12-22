@@ -500,8 +500,9 @@ export function renderBranchList() {
     .map((b, idx) => {
       const isCurrent = Boolean(b._isCurrent || (currentBranch && b.name === currentBranch));
       const isDefault = Boolean(b.defaultBranch || b.name === defaultBranchName);
+      const canPush = isCurrent && !isDefault;
       const canCreateMr = !isDefault && !b._localOnly;
-      const canPushAndCreateMr = !isDefault && Boolean(b._localOnly);
+      const showDisabledCreateMr = !isDefault && Boolean(b._localOnly);
       const subParts = b._localOnly
         ? [`<span>当前本地工作区分支，尚未推送到远端</span>`]
         : [
@@ -530,10 +531,15 @@ export function renderBranchList() {
         </div>
         <div class="pt-row-actions">
           ${
+            canPush
+              ? `<button class="pt-btn pt-btn-sm pt-btn-subtle" type="button" data-branch-push="${idx}" title="推送当前本地分支到 origin">推送</button>`
+              : ''
+          }
+          ${
             canCreateMr
               ? `<button class="pt-btn pt-btn-sm" type="button" data-branch-mr="${idx}">创建 MR</button>`
-              : canPushAndCreateMr
-                ? `<button class="pt-btn pt-btn-sm pt-btn-primary" type="button" data-branch-push-mr="${idx}" title="先将当前分支推送到 origin，再打开创建 MR 弹窗">推送并创建 MR</button>`
+              : showDisabledCreateMr
+                ? `<button class="pt-btn pt-btn-sm" type="button" disabled title="请先点击「推送」将分支推到远端后再创建 MR">创建 MR</button>`
                 : ''
           }
         </div>
@@ -553,13 +559,13 @@ export function renderBranchList() {
     });
   });
 
-  container.querySelectorAll('[data-branch-push-mr]').forEach((btn) => {
+  container.querySelectorAll('[data-branch-push]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const branch = state.branches[Number(btn.dataset.branchPushMr)];
+      const branch = state.branches[Number(btn.dataset.branchPush)];
       const repoDir = getLocalRepoDirForBranch(repo);
       if (!branch?.name) return;
       if (!repoDir) {
-        showErrorNotice('未找到该仓库的本地目录，请先在终端执行 git push 后再创建 MR。');
+        showErrorNotice('未找到该仓库的本地目录，请在终端执行 git push。');
         return;
       }
       const origText = btn.textContent;
@@ -567,12 +573,10 @@ export function renderBranchList() {
       btn.textContent = '推送中...';
       try {
         await callTool('yunxiao_app_push_branch', { repoDir, branch: branch.name });
+        btn.disabled = false;
+        btn.textContent = origText;
+        flashButtonLabel(btn, '已推送 ✓', 1800);
         await loadBranches(1);
-        actions.openCreateMrModal({
-          repoId: state.branchRepoId,
-          sourceBranch: branch.name,
-          targetBranch: defaultBranchName,
-        });
       } catch (err) {
         btn.disabled = false;
         btn.textContent = origText;
