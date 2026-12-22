@@ -458,16 +458,14 @@ function getDefaultBranchName(repo, branches = state.branches) {
   );
 }
 
-let worktreeArmedPath = '';
-let worktreeArmedForce = false;
-let worktreeArmTimer = null;
+let worktreeDirtyForcePath = '';
+let worktreeDirtyForceTimer = null;
 
-function clearWorktreeArm() {
-  worktreeArmedPath = '';
-  worktreeArmedForce = false;
-  if (worktreeArmTimer) {
-    clearTimeout(worktreeArmTimer);
-    worktreeArmTimer = null;
+function clearWorktreeDirtyForce() {
+  worktreeDirtyForcePath = '';
+  if (worktreeDirtyForceTimer) {
+    clearTimeout(worktreeDirtyForceTimer);
+    worktreeDirtyForceTimer = null;
   }
 }
 
@@ -480,30 +478,27 @@ function getOccupyingWorktreeForBranch(branchName) {
   );
 }
 
-async function handleRemoveWorktreeClick(repo, wtPath, triggerBtn, { defaultLabel = '删除' } = {}) {
+async function handleRemoveWorktreeClick(
+  repo,
+  wtPath,
+  triggerBtn,
+  { defaultLabel = '删除', thenCheckoutBranch = '' } = {}
+) {
   const localRepoDir = getLocalRepoDirForBranch(repo);
   if (!localRepoDir || !wtPath) return;
 
-  const isArmedSame = worktreeArmedPath === wtPath;
-  if (!isArmedSame) {
-    clearWorktreeArm();
-    worktreeArmedPath = wtPath;
-    worktreeArmedForce = false;
-    renderBranchWorktrees();
-    renderBranchList();
-    worktreeArmTimer = setTimeout(() => {
-      clearWorktreeArm();
-      renderBranchWorktrees();
-      renderBranchList();
-    }, 4500);
-    return;
-  }
+  const useForce = worktreeDirtyForcePath === wtPath;
+  clearWorktreeDirtyForce();
 
-  const useForce = worktreeArmedForce;
-  clearWorktreeArm();
   if (triggerBtn) {
     triggerBtn.disabled = true;
-    triggerBtn.textContent = useForce ? '强制删除中...' : '删除中...';
+    triggerBtn.textContent = thenCheckoutBranch
+      ? useForce
+        ? '强删并切换中...'
+        : '释放并切换中...'
+      : useForce
+        ? '强删中...'
+        : '删除中...';
   }
   try {
     const res = await callTool('yunxiao_app_remove_worktree', {
@@ -516,29 +511,46 @@ async function handleRemoveWorktreeClick(repo, wtPath, triggerBtn, { defaultLabe
     } else {
       state.branchWorktrees = state.branchWorktrees.filter((w) => w.path !== wtPath);
     }
-    renderBranchWorktrees();
-    renderBranchList();
+
+    if (thenCheckoutBranch) {
+      await callTool('yunxiao_app_checkout_branch', {
+        repoDir: localRepoDir,
+        branch: thenCheckoutBranch,
+      });
+      if (state.localRepo?.isCodeup && findRepoMatchingLocalWorkspace([repo])) {
+        state.localRepo = { ...state.localRepo, currentBranch: thenCheckoutBranch };
+        actions.renderHeader?.();
+      }
+      const localClone = findLocalCloneForRepo(repo);
+      if (localClone) {
+        localClone.branch = thenCheckoutBranch;
+        renderRepoList();
+      }
+      await loadBranches(1);
+    } else {
+      renderBranchWorktrees();
+      renderBranchList();
+    }
     // Refresh local clone index in background so Repos tab stays in sync
     void scanLocalClonedRepos({ forceRefresh: true });
   } catch (err) {
     if (err?.code === 'WORKTREE_DIRTY' && !useForce) {
-      worktreeArmedPath = wtPath;
-      worktreeArmedForce = true;
+      worktreeDirtyForcePath = wtPath;
       renderBranchWorktrees();
       renderBranchList();
       showErrorNotice(err.message);
-      worktreeArmTimer = setTimeout(() => {
-        clearWorktreeArm();
+      worktreeDirtyForceTimer = setTimeout(() => {
+        clearWorktreeDirtyForce();
         renderBranchWorktrees();
         renderBranchList();
-      }, 6000);
+      }, 8000);
       return;
     }
     if (triggerBtn) {
       triggerBtn.disabled = false;
       triggerBtn.textContent = defaultLabel;
     }
-    showErrorNotice(`删除 worktree 失败：${err.message}`);
+    showErrorNotice(`${thenCheckoutBranch ? '释放并切换失败' : '删除 worktree 失败'}：${err.message}`);
   }
 }
 
@@ -581,9 +593,9 @@ export function renderBranchWorktrees() {
   listEl.innerHTML = worktrees
     .map((wt, idx) => {
       const canRemove = !wt.isMain && !wt.isCurrentRepoDir;
-      const isArmed = worktreeArmedPath === wt.path;
-      const rmLabel = isArmed ? (worktreeArmedForce ? '确认强删?' : '确认删除?') : '删除';
-      const rmClass = isArmed ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm';
+      const needForce = worktreeDirtyForcePath === wt.path;
+      const rmLabel = needForce ? '强删' : '删除';
+      const rmClass = needForce ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm';
       const branchDisplay = wt.branch || (wt.detached ? `detached (${wt.head || 'HEAD'})` : wt.head || '(未知)');
       return `
         <div class="pt-list-row">
@@ -706,13 +718,9 @@ export function renderBranchList() {
       const isDefault = Boolean(b.defaultBranch || b.name === defaultBranchName);
       const occupiedWt = !isCurrent ? getOccupyingWorktreeForBranch(b.name) : null;
       const canRemoveOccupied = Boolean(occupiedWt && !occupiedWt.isMain && !occupiedWt.isCurrentRepoDir);
-      const isArmedOccupied = Boolean(occupiedWt && worktreeArmedPath === occupiedWt.path);
-      const rmOccupiedLabel = isArmedOccupied
-        ? worktreeArmedForce
-          ? '确认强删?'
-          : '确认删除?'
-        : '删占用';
-      const rmOccupiedClass = isArmedOccupied ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm pt-btn-subtle';
+      const needForceOccupied = Boolean(occupiedWt && worktreeDirtyForcePath === occupiedWt.path);
+      const rmOccupiedLabel = needForceOccupied ? '强删并切换' : '释放并切换';
+      const rmOccupiedClass = needForceOccupied ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm pt-btn-subtle';
       const canCheckout = !isCurrent && Boolean(localRepoDir) && !occupiedWt;
       const canPush = isCurrent && !isDefault;
       const canCreateMr = !isDefault && !b._localOnly;
@@ -778,7 +786,10 @@ export function renderBranchList() {
       const branch = state.branches[Number(btn.dataset.branchRmWt)];
       const occupiedWt = getOccupyingWorktreeForBranch(branch?.name);
       if (occupiedWt?.path) {
-        void handleRemoveWorktreeClick(repo, occupiedWt.path, btn, { defaultLabel: '删占用' });
+        void handleRemoveWorktreeClick(repo, occupiedWt.path, btn, {
+          defaultLabel: '释放并切换',
+          thenCheckoutBranch: branch.name,
+        });
       }
     });
   });
