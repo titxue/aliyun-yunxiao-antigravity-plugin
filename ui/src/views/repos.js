@@ -416,17 +416,42 @@ export function renderRepoList() {
   renderPaginationBar('repo-pagination', activePagination, onRepoPageChange, false);
 }
 
+function getCurrentBranchForRepo(repo) {
+  if (!repo) return '';
+  if (state.localRepo?.isCodeup && state.localRepo.currentBranch) {
+    const cleanRepoPath = stripOrgPrefix(repo.pathWithNamespace || '', state.selectedOrgId).toLowerCase();
+    const localFull = String(state.localRepo.repoFullPath || '').toLowerCase();
+    const localName = String(state.localRepo.repoName || '').toLowerCase();
+    if (
+      (localFull && cleanRepoPath && (cleanRepoPath === localFull || cleanRepoPath.endsWith(`/${localFull}`))) ||
+      (localName && String(repo.name || '').toLowerCase() === localName)
+    ) {
+      return String(state.localRepo.currentBranch).trim();
+    }
+  }
+  const localClone = findLocalCloneForRepo(repo);
+  return String(localClone?.branch || '').trim();
+}
+
+function getDefaultBranchName(repo, branches = state.branches) {
+  return (
+    (branches || []).find((x) => x.defaultBranch)?.name ||
+    repo?.defaultBranch ||
+    'master'
+  );
+}
+
 export function renderBranchList() {
   const container = $('branch-list');
   const subEl = $('branch-card-sub');
   const branchTotal = state.branchPagination?.total ?? state.branches.length;
   if (subEl) {
     if (!state.branchRepoId || state.loading.branches) {
-      subEl.textContent = '可一键发起 MR';
+      subEl.textContent = '按最近更新排序 · 可一键发起 MR';
     } else if (state.branchPagination?.totalPages > 1) {
-      subEl.textContent = `共 ${branchTotal} 个分支 · 第 ${state.branchPagination.page} / ${state.branchPagination.totalPages} 页`;
+      subEl.textContent = `共 ${branchTotal} 个分支 · 按最近更新排序 · 第 ${state.branchPagination.page} / ${state.branchPagination.totalPages} 页`;
     } else {
-      subEl.textContent = `共 ${branchTotal} 个分支 · 可一键发起 MR`;
+      subEl.textContent = `共 ${branchTotal} 个分支 · 按最近更新排序`;
     }
   }
 
@@ -452,33 +477,50 @@ export function renderBranchList() {
   }
 
   const repo = getRepoCatalog().find((r) => r.id === state.branchRepoId);
+  const currentBranch = getCurrentBranchForRepo(repo);
+  const defaultBranchName = getDefaultBranchName(repo, state.branches);
+
   container.innerHTML = state.branches
-    .map(
-      (b, idx) => `
+    .map((b, idx) => {
+      const isCurrent = Boolean(b._isCurrent || (currentBranch && b.name === currentBranch));
+      const isDefault = Boolean(b.defaultBranch || b.name === defaultBranchName);
+      const canCreateMr = !isDefault && !b._localOnly;
+      const subParts = b._localOnly
+        ? [`<span>当前本地工作区分支，尚未推送到远端</span>`]
+        : [
+            b.commitId ? `<span>${escapeHtml(b.commitId)}</span>` : '',
+            b.commitTitle
+              ? `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;" title="${escapeHtml(b.commitTitle)}">${escapeHtml(b.commitTitle)}</span>`
+              : '',
+            b.authorName ? `<span>· ${escapeHtml(b.authorName)}</span>` : '',
+            b.committedDate ? `<span>· 更新于 ${escapeHtml(formatRelativeTime(b.committedDate))}</span>` : '',
+          ].filter(Boolean);
+      return `
       <div class="pt-list-row">
         <div class="pt-row-left">
           <div class="pt-row-content">
             <div class="pt-row-title">
               <code>${escapeHtml(b.name)}</code>
-              ${b.defaultBranch || b.name === repo?.defaultBranch ? `<span class="pt-pill pt-pill-open">默认</span>` : ''}
+              ${isCurrent ? `<span class="pt-pill pt-pill-info">当前分支</span>` : ''}
+              ${b._localOnly ? `<span class="pt-pill pt-pill-warn">仅本地</span>` : ''}
+              ${isDefault ? `<span class="pt-pill pt-pill-open">默认</span>` : ''}
               ${b.protected ? `<span class="pt-pill pt-pill-warn">保护</span>` : ''}
             </div>
             <div class="pt-row-sub">
-              ${b.commitId ? `<span>${escapeHtml(b.commitId)}</span>` : ''}
-              ${b.commitTitle ? `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px;">${escapeHtml(b.commitTitle)}</span>` : ''}
+              ${subParts.join('')}
             </div>
           </div>
         </div>
         <div class="pt-row-actions">
           ${
-            b.name !== repo?.defaultBranch
+            canCreateMr
               ? `<button class="pt-btn pt-btn-sm" type="button" data-branch-mr="${idx}">创建 MR</button>`
               : ''
           }
         </div>
       </div>
-    `
-    )
+    `;
+    })
     .join('');
 
   container.querySelectorAll('[data-branch-mr]').forEach((btn) => {
@@ -487,7 +529,7 @@ export function renderBranchList() {
       actions.openCreateMrModal({
         repoId: state.branchRepoId,
         sourceBranch: branch.name,
-        targetBranch: repo?.defaultBranch || 'master',
+        targetBranch: defaultBranchName,
       });
     });
   });
@@ -636,19 +678,77 @@ export async function ensureMyRelatedReposLoaded() {
 
 export async function loadBranches(page = 1) {
   if (!state.selectedOrgId || !state.branchRepoId) return;
+  const reqOrgId = state.selectedOrgId;
+  const reqRepoId = state.branchRepoId;
   const targetPage = Math.max(1, Number(page) || 1);
   state.branchPage = targetPage;
   state.loading.branches = true;
   renderBranchList();
   try {
     const res = await callTool('yunxiao_app_list_branches', {
-      orgId: state.selectedOrgId,
-      repositoryId: state.branchRepoId,
+      orgId: reqOrgId,
+      repositoryId: reqRepoId,
       search: state.branchSearch || undefined,
       page: targetPage,
       perPage: state.branchPerPage,
     });
-    state.branches = res.branches || [];
+    if (state.selectedOrgId !== reqOrgId || state.branchRepoId !== reqRepoId) return;
+
+    // Sort by latest commit date descending as client-side guarantee
+    const list = [...(res.branches || [])].sort((a, b) => {
+      const ta = Date.parse(a.committedDate || '') || 0;
+      const tb = Date.parse(b.committedDate || '') || 0;
+      return tb - ta;
+    });
+
+    // Pin current local branch to the very top on page 1
+    const repo = getRepoCatalog().find((r) => r.id === reqRepoId);
+    const currentBranch = getCurrentBranchForRepo(repo);
+    const q = state.branchSearch.trim().toLowerCase();
+    const shouldPinCurrent =
+      targetPage === 1 &&
+      Boolean(currentBranch) &&
+      (!q || currentBranch.toLowerCase().includes(q));
+
+    if (shouldPinCurrent) {
+      const existingIdx = list.findIndex((b) => b.name === currentBranch);
+      if (existingIdx >= 0) {
+        const [cur] = list.splice(existingIdx, 1);
+        list.unshift({ ...cur, _isCurrent: true });
+      } else {
+        // Not on page 1: try exact remote lookup, else pin as local-only branch
+        let pinned = null;
+        try {
+          const exactRes = await callTool('yunxiao_app_list_branches', {
+            orgId: reqOrgId,
+            repositoryId: reqRepoId,
+            search: currentBranch,
+            page: 1,
+            perPage: 5,
+          });
+          const match = (exactRes.branches || []).find((b) => b.name === currentBranch);
+          if (match) pinned = { ...match, _isCurrent: true };
+        } catch {
+          // Fallback to local-only row below
+        }
+        if (state.selectedOrgId !== reqOrgId || state.branchRepoId !== reqRepoId) return;
+        list.unshift(
+          pinned || {
+            name: currentBranch,
+            protected: false,
+            defaultBranch: false,
+            commitId: '',
+            commitTitle: '',
+            committedDate: '',
+            authorName: '',
+            _isCurrent: true,
+            _localOnly: true,
+          }
+        );
+      }
+    }
+
+    state.branches = list;
     state.branchPagination = res.pagination || null;
   } catch (err) {
     showErrorNotice(err.message);
