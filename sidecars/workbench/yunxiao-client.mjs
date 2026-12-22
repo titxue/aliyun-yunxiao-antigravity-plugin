@@ -977,6 +977,115 @@ export async function removeLocalWorktree({ repoDir = '', worktreePath = '', for
   };
 }
 
+/**
+ * Batch cleanup / prune linked Git worktrees belonging to `repoDir`.
+ * Modes:
+ * - 'prunable': run `git worktree prune` to clean stale/missing worktree entries
+ * - 'clean': remove all removable linked worktrees that have no modified/untracked files
+ * - 'selected': remove the specified `paths` (always refusing main & current worktree)
+ */
+export async function batchCleanupWorktrees({
+  repoDir = '',
+  mode = 'prunable',
+  paths = [],
+  force = false,
+} = {}) {
+  const resolvedRepo = path.resolve(expandHomePath(repoDir));
+  if (!resolvedRepo || !fs.existsSync(path.join(resolvedRepo, '.git'))) {
+    throw new Error(`未找到有效的本地 Git 仓库目录：${resolvedRepo || '(空)'}`);
+  }
+
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  const before = await listLocalWorktrees({ repoDir: resolvedRepo });
+  const removable = (before.worktrees || []).filter((w) => !w.isMain && !w.isCurrentRepoDir);
+
+  const removed = [];
+  const skippedDirty = [];
+  const failed = [];
+
+  if (mode === 'prunable') {
+    const staleList = removable.filter((w) => w.prunable || !fs.existsSync(w.path));
+    await execFileAsync('git', ['worktree', 'prune'], {
+      cwd: resolvedRepo,
+      env: gitEnv,
+      windowsHide: true,
+      timeout: 20000,
+    });
+    for (const w of staleList) {
+      removed.push({ path: w.path, branch: w.branch || '' });
+    }
+  } else {
+    let targets = removable;
+    if (mode === 'selected') {
+      const wantedKeys = new Set(
+        (Array.isArray(paths) ? paths : []).map((p) => normFsPathKey(expandHomePath(p)))
+      );
+      targets = removable.filter((w) => wantedKeys.has(normFsPathKey(w.path)));
+    }
+
+    let needPrune = false;
+    for (const wt of targets) {
+      if (wt.prunable || !fs.existsSync(wt.path)) {
+        needPrune = true;
+        removed.push({ path: wt.path, branch: wt.branch || '' });
+        continue;
+      }
+      try {
+        const args = ['worktree', 'remove'];
+        if (force && mode === 'selected') args.push('--force');
+        args.push('--', wt.path);
+        await execFileAsync('git', args, {
+          cwd: resolvedRepo,
+          env: gitEnv,
+          windowsHide: true,
+          timeout: 30000,
+          maxBuffer: 2 * 1024 * 1024,
+        });
+        removed.push({ path: wt.path, branch: wt.branch || '' });
+      } catch (err) {
+        const detail = String(err?.stderr || err?.stdout || err?.message || '').trim();
+        if (/modified or untracked files/i.test(detail)) {
+          skippedDirty.push({ path: wt.path, branch: wt.branch || '' });
+        } else {
+          const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || '删除失败';
+          failed.push({ path: wt.path, branch: wt.branch || '', error: firstLine.slice(0, 160) });
+        }
+      }
+    }
+
+    if (needPrune || removed.length > 0) {
+      await execFileAsync('git', ['worktree', 'prune'], {
+        cwd: resolvedRepo,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 20000,
+      }).catch(() => {});
+    }
+  }
+
+  localCodeupScanCache.clear();
+  try {
+    if (fs.existsSync(LOCAL_SCAN_CACHE_FILE)) fs.unlinkSync(LOCAL_SCAN_CACHE_FILE);
+  } catch {
+    // Non-fatal
+  }
+
+  const after = await listLocalWorktrees({ repoDir: resolvedRepo }).catch(() => ({ worktrees: [] }));
+  const parts = [];
+  if (removed.length > 0) parts.push(`已清理 ${removed.length} 个 worktree`);
+  else if (mode === 'prunable') parts.push('已执行 prune，无失效 worktree');
+  if (skippedDirty.length > 0) parts.push(`跳过 ${skippedDirty.length} 个有未提交改动`);
+  if (failed.length > 0) parts.push(`${failed.length} 个失败`);
+
+  return {
+    removed,
+    skippedDirty,
+    failed,
+    worktrees: after.worktrees || [],
+    message: parts.join('，') || '未清理任何 worktree',
+  };
+}
+
 function unwrapArray(data) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data.result)) return data.result;

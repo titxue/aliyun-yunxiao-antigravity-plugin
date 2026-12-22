@@ -76,6 +76,8 @@ export const state = {
   branchWorktrees: [],
   branchWorktreesRepoId: '',
   branchWorktreesCollapsed: true,
+  branchWorktreeSelected: new Set(),
+  branchWorktreeNotice: null,
   repositories: [],
   changeRequests: [],
   branches: [],

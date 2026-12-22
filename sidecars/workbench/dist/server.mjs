@@ -22653,6 +22653,99 @@ async function removeLocalWorktree({ repoDir = "", worktreePath = "", force = fa
     message: `\u5DF2\u5220\u9664 worktree\uFF1A${matched.path}${matched.branch ? `\uFF08\u91CA\u653E\u5206\u652F ${matched.branch}\uFF09` : ""}`
   };
 }
+async function batchCleanupWorktrees({
+  repoDir = "",
+  mode = "prunable",
+  paths = [],
+  force = false
+} = {}) {
+  const resolvedRepo = path2.resolve(expandHomePath(repoDir));
+  if (!resolvedRepo || !fs2.existsSync(path2.join(resolvedRepo, ".git"))) {
+    throw new Error(`\u672A\u627E\u5230\u6709\u6548\u7684\u672C\u5730 Git \u4ED3\u5E93\u76EE\u5F55\uFF1A${resolvedRepo || "(\u7A7A)"}`);
+  }
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const before = await listLocalWorktrees({ repoDir: resolvedRepo });
+  const removable = (before.worktrees || []).filter((w) => !w.isMain && !w.isCurrentRepoDir);
+  const removed = [];
+  const skippedDirty = [];
+  const failed = [];
+  if (mode === "prunable") {
+    const staleList = removable.filter((w) => w.prunable || !fs2.existsSync(w.path));
+    await execFileAsync("git", ["worktree", "prune"], {
+      cwd: resolvedRepo,
+      env: gitEnv,
+      windowsHide: true,
+      timeout: 2e4
+    });
+    for (const w of staleList) {
+      removed.push({ path: w.path, branch: w.branch || "" });
+    }
+  } else {
+    let targets = removable;
+    if (mode === "selected") {
+      const wantedKeys = new Set(
+        (Array.isArray(paths) ? paths : []).map((p) => normFsPathKey(expandHomePath(p)))
+      );
+      targets = removable.filter((w) => wantedKeys.has(normFsPathKey(w.path)));
+    }
+    let needPrune = false;
+    for (const wt of targets) {
+      if (wt.prunable || !fs2.existsSync(wt.path)) {
+        needPrune = true;
+        removed.push({ path: wt.path, branch: wt.branch || "" });
+        continue;
+      }
+      try {
+        const args = ["worktree", "remove"];
+        if (force && mode === "selected") args.push("--force");
+        args.push("--", wt.path);
+        await execFileAsync("git", args, {
+          cwd: resolvedRepo,
+          env: gitEnv,
+          windowsHide: true,
+          timeout: 3e4,
+          maxBuffer: 2 * 1024 * 1024
+        });
+        removed.push({ path: wt.path, branch: wt.branch || "" });
+      } catch (err) {
+        const detail = String(err?.stderr || err?.stdout || err?.message || "").trim();
+        if (/modified or untracked files/i.test(detail)) {
+          skippedDirty.push({ path: wt.path, branch: wt.branch || "" });
+        } else {
+          const firstLine = detail.split(/\r?\n/).find((l) => l.trim()) || "\u5220\u9664\u5931\u8D25";
+          failed.push({ path: wt.path, branch: wt.branch || "", error: firstLine.slice(0, 160) });
+        }
+      }
+    }
+    if (needPrune || removed.length > 0) {
+      await execFileAsync("git", ["worktree", "prune"], {
+        cwd: resolvedRepo,
+        env: gitEnv,
+        windowsHide: true,
+        timeout: 2e4
+      }).catch(() => {
+      });
+    }
+  }
+  localCodeupScanCache.clear();
+  try {
+    if (fs2.existsSync(LOCAL_SCAN_CACHE_FILE)) fs2.unlinkSync(LOCAL_SCAN_CACHE_FILE);
+  } catch {
+  }
+  const after = await listLocalWorktrees({ repoDir: resolvedRepo }).catch(() => ({ worktrees: [] }));
+  const parts = [];
+  if (removed.length > 0) parts.push(`\u5DF2\u6E05\u7406 ${removed.length} \u4E2A worktree`);
+  else if (mode === "prunable") parts.push("\u5DF2\u6267\u884C prune\uFF0C\u65E0\u5931\u6548 worktree");
+  if (skippedDirty.length > 0) parts.push(`\u8DF3\u8FC7 ${skippedDirty.length} \u4E2A\u6709\u672A\u63D0\u4EA4\u6539\u52A8`);
+  if (failed.length > 0) parts.push(`${failed.length} \u4E2A\u5931\u8D25`);
+  return {
+    removed,
+    skippedDirty,
+    failed,
+    worktrees: after.worktrees || [],
+    message: parts.join("\uFF0C") || "\u672A\u6E05\u7406\u4EFB\u4F55 worktree"
+  };
+}
 function unwrapArray(data) {
   if (Array.isArray(data)) return data;
   if (data && Array.isArray(data.result)) return data.result;
@@ -24989,6 +25082,28 @@ function createWorkbenchServer() {
         return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appResult({ ok: false, error: err?.message || String(err), code: err?.code || "" }, err?.message || String(err));
+      }
+    }
+  );
+  server.registerTool(
+    "yunxiao_app_batch_cleanup_worktrees",
+    {
+      title: "\u6279\u91CF\u6E05\u7406\u6216\u88C1\u526A Git Worktree",
+      description: "\u5185\u90E8\u5DE5\u5177\uFF1A\u4E00\u952E\u6E05\u7406\u5931\u6548 worktree\u3001\u6E05\u7406\u6240\u6709\u5E72\u51C0\u7684\u9644\u52A0 worktree \u6216\u6279\u91CF\u5220\u9664\u52FE\u9009\u7684 worktree\u3002",
+      inputSchema: {
+        repoDir: external_exports.string(),
+        mode: external_exports.enum(["prunable", "clean", "selected"]).optional(),
+        paths: external_exports.array(external_exports.string()).optional(),
+        force: external_exports.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      try {
+        const result = await batchCleanupWorktrees(args);
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appError(err);
       }
     }
   );

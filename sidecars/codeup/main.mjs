@@ -14,6 +14,7 @@ import { startSidebar } from './sidebar.mjs';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  batchCleanupWorktrees,
   checkoutLocalBranch,
   clearApiCaches,
   cloneOrPullRepository,
@@ -247,6 +248,11 @@ app.api('/api/yunxiao_app_remove_worktree', async (data = {}) => {
   } catch (err) {
     return { ok: false, error: err?.message || String(err), code: err?.code || '' };
   }
+});
+
+app.api('/api/yunxiao_app_batch_cleanup_worktrees', async (data = {}) => {
+  const result = await batchCleanupWorktrees(data);
+  return { ok: true, ...result };
 });
 
 app.api('/api/yunxiao_app_scan_local_repos', async (data = {}) => {

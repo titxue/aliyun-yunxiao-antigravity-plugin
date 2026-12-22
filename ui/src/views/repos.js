@@ -554,34 +554,139 @@ async function handleRemoveWorktreeClick(
   }
 }
 
+async function runBatchWorktreeCleanup(repo, { mode, paths = [], force = false, triggerBtn = null } = {}) {
+  const localRepoDir = getLocalRepoDirForBranch(repo);
+  if (!localRepoDir) return;
+  const origText = triggerBtn?.textContent || '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = force ? '强制清理中...' : '清理中...';
+  }
+  try {
+    const res = await callTool('yunxiao_app_batch_cleanup_worktrees', {
+      repoDir: localRepoDir,
+      mode,
+      paths,
+      force: force || undefined,
+    });
+    if (Array.isArray(res.worktrees)) {
+      state.branchWorktrees = res.worktrees;
+    }
+    const existingPaths = new Set((state.branchWorktrees || []).map((w) => w.path));
+    for (const p of [...state.branchWorktreeSelected]) {
+      if (!existingPaths.has(p)) state.branchWorktreeSelected.delete(p);
+    }
+    const dirtyList = Array.isArray(res.skippedDirty) ? res.skippedDirty : [];
+    state.branchWorktreeNotice = {
+      message: res.message || '清理完成',
+      isWarn: dirtyList.length > 0 || (res.failed || []).length > 0,
+      dirtyPaths: dirtyList.map((d) => d.path).filter(Boolean),
+    };
+    renderBranchWorktrees();
+    renderBranchList();
+    void scanLocalClonedRepos({ forceRefresh: true });
+  } catch (err) {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+    showErrorNotice(`批量清理 worktree 失败：${err.message}`);
+  }
+}
+
 export function renderBranchWorktrees() {
   const card = $('branch-worktree-card');
   const listEl = $('branch-worktree-list');
   const subEl = $('branch-worktree-sub');
-  const toggleBtn = $('btn-toggle-worktrees');
+  const headActions = $('branch-worktree-head-actions');
+  const feedbackEl = $('branch-worktree-feedback');
   if (!card || !listEl) return;
 
   const repo = getRepoCatalog().find((r) => r.id === state.branchRepoId);
   const worktrees =
     state.branchWorktreesRepoId === state.branchRepoId ? state.branchWorktrees || [] : [];
   const linked = worktrees.filter((w) => !w.isMain);
+  const removable = worktrees.filter((w) => !w.isMain && !w.isCurrentRepoDir);
+  const prunable = removable.filter((w) => w.prunable);
+
+  // Prune stale selections
+  const removablePathSet = new Set(removable.map((w) => w.path));
+  for (const p of [...state.branchWorktreeSelected]) {
+    if (!removablePathSet.has(p)) state.branchWorktreeSelected.delete(p);
+  }
 
   if (!repo || linked.length === 0) {
     card.hidden = true;
     listEl.innerHTML = '';
+    if (feedbackEl) feedbackEl.hidden = true;
     return;
   }
 
   card.hidden = false;
   if (subEl) {
-    subEl.textContent = `共 ${worktrees.length} 个目录 · ${linked.length} 个附加工作树`;
+    const prunableNote = prunable.length > 0 ? ` · ${prunable.length} 个失效` : '';
+    subEl.textContent = `共 ${worktrees.length} 个目录 · ${linked.length} 个附加${prunableNote}`;
   }
-  if (toggleBtn) {
-    toggleBtn.textContent = state.branchWorktreesCollapsed ? '展开' : '收起';
-    toggleBtn.onclick = () => {
+
+  if (headActions) {
+    headActions.innerHTML = `
+      ${
+        prunable.length > 0
+          ? `<button id="btn-wt-prune" class="pt-btn pt-btn-sm pt-btn-subtle" type="button" title="执行 git worktree prune 清理所有已失效目录">清理失效 (${prunable.length})</button>`
+          : ''
+      }
+      ${
+        removable.length > 0
+          ? `<button id="btn-wt-clean-all" class="pt-btn pt-btn-sm pt-btn-subtle" type="button" title="一键删除所有无未提交改动的附加 worktree（自动跳过脏目录）">清理干净</button>`
+          : ''
+      }
+      <button id="btn-toggle-worktrees" class="pt-link-btn" type="button">${state.branchWorktreesCollapsed ? '展开' : '收起'}</button>
+    `;
+    $('btn-wt-prune')?.addEventListener('click', (e) => {
+      void runBatchWorktreeCleanup(repo, { mode: 'prunable', triggerBtn: e.currentTarget });
+    });
+    $('btn-wt-clean-all')?.addEventListener('click', (e) => {
+      void runBatchWorktreeCleanup(repo, { mode: 'clean', triggerBtn: e.currentTarget });
+    });
+    $('btn-toggle-worktrees')?.addEventListener('click', () => {
       state.branchWorktreesCollapsed = !state.branchWorktreesCollapsed;
       renderBranchWorktrees();
-    };
+    });
+  }
+
+  if (feedbackEl) {
+    const notice = state.branchWorktreeNotice;
+    if (notice) {
+      feedbackEl.hidden = false;
+      const dirtyCount = notice.dirtyPaths?.length || 0;
+      feedbackEl.innerHTML = `
+        <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          <span style="color:${notice.isWarn ? 'var(--pt-amber)' : 'var(--pt-green)'};font-weight:500;">${escapeHtml(notice.message)}</span>
+        </div>
+        <div class="pt-toolbar" style="gap:8px;flex:none;">
+          ${
+            dirtyCount > 0
+              ? `<button id="btn-wt-force-dirty" class="pt-btn pt-btn-sm pt-btn-danger" type="button" title="强制删除这 ${dirtyCount} 个包含未提交改动的 worktree">强删剩余 (${dirtyCount})</button>`
+              : ''
+          }
+          <button id="btn-wt-close-notice" class="pt-link-btn" type="button" style="color:var(--pt-muted);">关闭</button>
+        </div>
+      `;
+      $('btn-wt-force-dirty')?.addEventListener('click', (e) => {
+        void runBatchWorktreeCleanup(repo, {
+          mode: 'selected',
+          paths: notice.dirtyPaths,
+          force: true,
+          triggerBtn: e.currentTarget,
+        });
+      });
+      $('btn-wt-close-notice')?.addEventListener('click', () => {
+        state.branchWorktreeNotice = null;
+        renderBranchWorktrees();
+      });
+    } else {
+      feedbackEl.hidden = true;
+    }
   }
 
   listEl.hidden = Boolean(state.branchWorktreesCollapsed);
@@ -590,16 +695,43 @@ export function renderBranchWorktrees() {
     return;
   }
 
-  listEl.innerHTML = worktrees
-    .map((wt, idx) => {
-      const canRemove = !wt.isMain && !wt.isCurrentRepoDir;
-      const needForce = worktreeDirtyForcePath === wt.path;
-      const rmLabel = needForce ? '强删' : '删除';
-      const rmClass = needForce ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm';
-      const branchDisplay = wt.branch || (wt.detached ? `detached (${wt.head || 'HEAD'})` : wt.head || '(未知)');
-      return `
+  const selectedCount = state.branchWorktreeSelected.size;
+  const allRemovableSelected = removable.length > 0 && selectedCount === removable.length;
+  const batchBarHtml =
+    removable.length > 1
+      ? `
+        <div class="pt-list-row" style="padding-top:7px;padding-bottom:7px;background:color-mix(in srgb, var(--pt-sec) 35%, transparent);">
+          <label class="pt-row-left" style="gap:8px;cursor:pointer;font-size:12px;color:var(--pt-fg-sec);">
+            <input id="wt-select-all" type="checkbox" ${allRemovableSelected ? 'checked' : ''} style="accent-color:var(--pt-primary);cursor:pointer;" />
+            <span>全选附加 (${removable.length})${selectedCount > 0 ? ` · 已选 ${selectedCount} 项` : ''}</span>
+          </label>
+          <div class="pt-row-actions">
+            <button id="btn-wt-batch-remove" class="pt-btn pt-btn-sm ${selectedCount > 0 ? 'pt-btn-danger' : ''}" type="button" ${selectedCount === 0 ? 'disabled' : ''}>批量删除${selectedCount > 0 ? ` (${selectedCount})` : ''}</button>
+          </div>
+        </div>
+      `
+      : '';
+
+  listEl.innerHTML =
+    batchBarHtml +
+    worktrees
+      .map((wt, idx) => {
+        const canRemove = !wt.isMain && !wt.isCurrentRepoDir;
+        const checked = canRemove && state.branchWorktreeSelected.has(wt.path);
+        const needForce = worktreeDirtyForcePath === wt.path;
+        const rmLabel = needForce ? '强删' : '删除';
+        const rmClass = needForce ? 'pt-btn pt-btn-sm pt-btn-danger' : 'pt-btn pt-btn-sm';
+        const branchDisplay = wt.branch || (wt.detached ? `detached (${wt.head || 'HEAD'})` : wt.head || '(未知)');
+        return `
         <div class="pt-list-row">
-          <div class="pt-row-left">
+          <div class="pt-row-left" style="gap:8px;">
+            ${
+              removable.length > 1
+                ? canRemove
+                  ? `<input type="checkbox" data-wt-check="${idx}" ${checked ? 'checked' : ''} aria-label="选择 ${escapeHtml(wt.path)}" style="accent-color:var(--pt-primary);cursor:pointer;flex:none;" />`
+                  : `<span style="width:13px;flex:none;"></span>`
+                : ''
+            }
             <div class="pt-row-content">
               <div class="pt-row-title">
                 <code>${escapeHtml(branchDisplay)}</code>
@@ -609,7 +741,7 @@ export function renderBranchWorktrees() {
                 ${wt.locked ? `<span class="pt-pill pt-pill-warn">已锁定</span>` : ''}
               </div>
               <div class="pt-row-sub">
-                <span style="font-family:var(--mono);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px;" title="${escapeHtml(wt.path)}">${escapeHtml(wt.path)}</span>
+                <span style="font-family:var(--mono);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px;" title="${escapeHtml(wt.path)}">${escapeHtml(wt.path)}</span>
               </div>
             </div>
           </div>
@@ -623,8 +755,33 @@ export function renderBranchWorktrees() {
           </div>
         </div>
       `;
-    })
-    .join('');
+      })
+      .join('');
+
+  $('wt-select-all')?.addEventListener('change', (e) => {
+    if (e.currentTarget.checked) {
+      for (const w of removable) state.branchWorktreeSelected.add(w.path);
+    } else {
+      state.branchWorktreeSelected.clear();
+    }
+    renderBranchWorktrees();
+  });
+
+  $('btn-wt-batch-remove')?.addEventListener('click', (e) => {
+    const paths = [...state.branchWorktreeSelected];
+    if (paths.length === 0) return;
+    void runBatchWorktreeCleanup(repo, { mode: 'selected', paths, triggerBtn: e.currentTarget });
+  });
+
+  listEl.querySelectorAll('[data-wt-check]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const wt = worktrees[Number(cb.dataset.wtCheck)];
+      if (!wt?.path) return;
+      if (cb.checked) state.branchWorktreeSelected.add(wt.path);
+      else state.branchWorktreeSelected.delete(wt.path);
+      renderBranchWorktrees();
+    });
+  });
 
   listEl.querySelectorAll('[data-wt-open]').forEach((btn) => {
     btn.addEventListener('click', async () => {

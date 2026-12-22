@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { detectCodeupRepo } from '../../skills/yunxiao-codeup-context/scripts/detect-codeup-repo.mjs';
 import {
   DEFAULT_API_BASE,
+  batchCleanupWorktrees,
   checkoutLocalBranch,
   clearApiCaches,
   cloneOrPullRepository,
@@ -468,6 +469,30 @@ export function createWorkbenchServer() {
         return appResult({ ok: true, ...result }, result.message);
       } catch (err) {
         return appResult({ ok: false, error: err?.message || String(err), code: err?.code || '' }, err?.message || String(err));
+      }
+    }
+  );
+
+  // 4d6. App-only: Batch cleanup or prune linked Git worktrees
+  server.registerTool(
+    'yunxiao_app_batch_cleanup_worktrees',
+    {
+      title: '批量清理或裁剪 Git Worktree',
+      description: '内部工具：一键清理失效 worktree、清理所有干净的附加 worktree 或批量删除勾选的 worktree。',
+      inputSchema: {
+        repoDir: z.string(),
+        mode: z.enum(['prunable', 'clean', 'selected']).optional(),
+        paths: z.array(z.string()).optional(),
+        force: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args = {}) => {
+      try {
+        const result = await batchCleanupWorktrees(args);
+        return appResult({ ok: true, ...result }, result.message);
+      } catch (err) {
+        return appError(err);
       }
     }
   );
